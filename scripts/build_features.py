@@ -124,6 +124,17 @@ def main() -> int:
     drop(df["mic_mg_L"].isna() | (df["mic_mg_L"] <= 0),
          "concentration unit not convertible to mg/L")
 
+    # Sequences carrying X or any other non-standard letter cannot be turned
+    # into a Peptide, which refuses them so that modifications are declared
+    # rather than guessed. _mw already fails closed on them, but a record in
+    # mass units never needs a molecular weight, so those rows survive the
+    # conversion filter and reach the featuriser, where Peptide() raises.
+    # Exclude them here so they are counted like every other exclusion.
+    from speciamp.peptide.ionization import STANDARD_AA
+    _std = set(STANDARD_AA)
+    drop(df["sequence"].map(lambda s: bool(set(str(s)) - _std)),
+         "sequence contains non-standard residue letters")
+
     if df.empty:
         log.error("no rows survived unit conversion")
         return 1
