@@ -13,7 +13,6 @@ set -euo pipefail
 PROJECT_ROOT="${SPECIAMP_PROJECT_ROOT:-/shared/a2-public/abk}"
 REPO="$PROJECT_ROOT/speciamp"
 DEST="$PROJECT_ROOT/speciamp.bundle"
-EXPECTED_COMMIT="0f6cb4d"
 BRANCH="master"
 
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -95,10 +94,10 @@ fi
 BUNDLE_HEAD=$(git -C "$REPO" bundle list-heads "$SRC" \
               | awk '/HEAD|refs\/heads\/'"$BRANCH"'/{print $1; exit}')
 echo "    bundle head: ${BUNDLE_HEAD:0:7}"
-if [[ "${BUNDLE_HEAD:0:7}" != "$EXPECTED_COMMIT" ]]; then
-    echo "    NOTE: expected $EXPECTED_COMMIT, got ${BUNDLE_HEAD:0:7}."
-    echo "    Continuing anyway (fine if I have since pushed newer work)."
-fi
+# No hard-coded expected commit: this script ships inside the very repo whose
+# hash it would pin, so any such constant goes stale the moment the commit
+# containing it is amended or followed. The meaningful check is whether the
+# bundle actually advances the checkout, which the fast-forward below enforces.
 ok "refs present"
 
 cd "$REPO"
