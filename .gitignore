@@ -38,3 +38,8 @@ env/
 .idea/
 .DS_Store
 *.swp
+
+# Bundles and archives are build artifacts, never committed
+*.bundle
+*.bundle.*.bak
+*.tar.gz
