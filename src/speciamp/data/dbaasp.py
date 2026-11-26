@@ -70,8 +70,42 @@ MASS_UNITS = {
 NISIN_IU_PER_MG = 40_000.0
 
 
-def normalise_unit(unit: str | None) -> str:
-    return (unit or "").strip().lower().replace(" ", "")
+def _name(value: object) -> str:
+    """Read a DBAASP controlled-vocabulary value.
+
+    These fields used to be plain strings and are now {"name": ..., "description": ...}
+    objects. The list endpoint still returns strings for several of them, and cached
+    payloads from before the change do too, so both shapes have to work. Returns "" for
+    None so that callers' existing falsy checks behave exactly as they did.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("name", "value", "description"):
+            v = value.get(key)
+            if isinstance(v, str) and v.strip():
+                return v
+        return ""
+    return str(value)
+
+
+def _name_and_description(value: object) -> str:
+    """Both halves of a vocabulary entry, joined, for substring matching.
+
+    A medium arrives as {"name": "TSB", "description": "Tryptone Soya Broth"}. Matching
+    on the abbreviation alone would miss a lookup table keyed on the full name, and
+    matching on the full name alone would miss one keyed on the abbreviation.
+    """
+    if isinstance(value, dict):
+        parts = [value.get("name"), value.get("description")]
+        return " ".join(p for p in parts if isinstance(p, str) and p.strip())
+    return _name(value)
+
+
+def normalise_unit(unit: object) -> str:
+    return _name(unit).strip().lower().replace(" ", "")
 
 
 def to_molar(value: float, unit: str, mw: float | None) -> float | None:
@@ -82,6 +116,15 @@ def to_molar(value: float, unit: str, mw: float | None) -> float | None:
     coefficient.
     """
     u = normalise_unit(unit)
+    if u not in MOLAR_UNITS and u not in MASS_UNITS:
+        # DBAASP writes micro as U+00B5 in some records and U+03BC in others,
+        # and the tables spell it both ways plus ASCII "u". Try each.
+        for _cand in (u.replace("\u03bc", "\u00b5"),
+                      u.replace("\u00b5", "\u03bc"),
+                      u.replace("\u00b5", "u").replace("\u03bc", "u")):
+            if _cand in MOLAR_UNITS or _cand in MASS_UNITS:
+                u = _cand
+                break
     if u in MOLAR_UNITS:
         return value * MOLAR_UNITS[u]
     if u in MASS_UNITS:
@@ -167,11 +210,11 @@ def parse_ph(text: str | None) -> tuple[float | None, bool]:
     return None, False
 
 
-def infer_ph_from_medium(medium: str | None) -> float | None:
+def infer_ph_from_medium(medium: object) -> float | None:
     """Nominal pH of a named standard medium, or None if unrecognised."""
-    if not medium:
+    m = _name_and_description(medium).lower()
+    if not m:
         return None
-    m = medium.lower()
     for key, ph in MEDIUM_NOMINAL_PH.items():
         if key in m:
             return ph
@@ -238,8 +281,8 @@ FUNGAL_HINTS = ("candida", "saccharomyces", "aspergillus", "penicillium",
                 "zygosaccharomyces", "rhodotorula", "fusarium", "botrytis")
 
 
-def classify_target(species: str | None) -> str:
-    s = (species or "").lower()
+def classify_target(species: object) -> str:
+    s = _name(species).lower()
     if any(h in s for h in GRAM_POSITIVE_HINTS):
         return "gram_positive"
     if any(h in s for h in GRAM_NEGATIVE_HINTS):

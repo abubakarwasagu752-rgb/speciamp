@@ -29,6 +29,7 @@ Usage
     python scripts/audit_data.py --no-cache       # force refetch
 """
 
+import traceback
 from __future__ import annotations
 
 import argparse
@@ -97,6 +98,7 @@ def main() -> int:
                          n_peptides, len(records))
     except Exception as exc:  # noqa: BLE001
         log.error("fetch failed: %s", exc)
+        log.error("traceback:\n%s", traceback.format_exc())
         if not records:
             log.error(
                 "No records retrieved at all. Check that the cluster has "
