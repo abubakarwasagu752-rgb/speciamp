@@ -335,13 +335,44 @@ def test_all_pka_scales_agree_on_sign_for_strongly_cationic_peptides():
         assert all(c > 0 for c in charges)
 
 
-def test_sequences_are_flagged_unverified_until_checked_on_cluster():
-    """Guard rail: the library ships unverified by design.
+def test_verified_sequences_are_the_ones_gate_1_confirmed():
+    """Gate 1 (scripts/verify_sequences.py) confirmed 9 of 17 against UniProt.
 
-    scripts/verify_sequences.py must be run (it needs network access) before
-    these sequences back any published number.
+    Each was found as a contiguous substring of its precursor entry, i.e. the
+    mature peptide after leader cleavage. The rest are still unverified and the
+    feature pipeline warns about them: five have no UniProt accession and need
+    manual checking against their primary reference, one is a declared-group
+    polymer with no sequence, and two had their accessions corrected after Gate
+    1 flagged them.
     """
-    assert set(unverified()) == set(list_peptides())
+    confirmed = {
+        "LL37", "indolicidin", "leucocin_A", "magainin_2", "melittin",
+        "microcin_J25", "nisin_A", "nisin_Z", "pediocin_PA1",
+    }
+    still_open = set(list_peptides()) - confirmed
+    assert set(unverified()) == still_open
+    for name in confirmed:
+        assert get_peptide(name).sequence_verified
+
+
+def test_corrected_accessions_are_recorded():
+    """Gate 1 reported position-1 mismatches for clavanin A and enterocin A.
+
+    Both turned out to be wrong ACCESSIONS, not wrong sequences: P81175 is a
+    different Styela clava protein, and enterocin A is Q47784 (BactiBase
+    BAC088), not Q47765. The sequences were confirmed against their primary
+    references and left unchanged.
+    """
+    clav = get_peptide("clavanin_A")
+    assert clav.uniprot == "P80710"
+    assert clav.sequence == "VFQFLGKIIHHVGNFVHGFSHVF"
+    assert len(clav.sequence) == 23
+    assert clav.c_term_amidated
+    assert clav.sequence.count("H") == 4
+
+    ent = get_peptide("enterocin_A")
+    assert ent.uniprot == "Q47784"
+    assert "P81175" not in clav.source or "corrected" in clav.source
 
 
 def test_titration_curve_shape():

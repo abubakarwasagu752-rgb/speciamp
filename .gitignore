@@ -4,7 +4,6 @@ data/interim/*
 data/processed/*
 data/external/*
 !data/**/.gitkeep
-!data/external/sequence_verification.json
 
 # Outputs
 reports/

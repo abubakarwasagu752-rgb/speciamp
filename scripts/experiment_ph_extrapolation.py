@@ -100,6 +100,14 @@ def build_dataset(noise: float, seed: int):
     return X
 
 
+def _fmt_range(values: list[float]) -> str:
+    """Format a min-max range, collapsing to one figure when they round equal."""
+    if not values:
+        return "n/a"
+    lo, hi = min(values), max(values)
+    return f"{lo:.1f}x" if abs(hi - lo) < 0.05 else f"{lo:.1f}x to {hi:.1f}x"
+
+
 def _rmse(a, b) -> float:
     return float(np.sqrt(np.mean((np.asarray(a) - np.asarray(b)) ** 2)))
 
@@ -208,9 +216,13 @@ are recomputed from first principles at every pH, while the fitted constants
 are pH-independent by construction. It also recovers the interaction strength
 correctly ({fit.params.gamma_syn:.2f} vs {TRUE.gamma_syn:.2f} true) from the acidic band alone.
 
-Feature-based regressors degrade by {min((v['degradation_factor'] for k, v in results.items() if k.startswith('ml_')), default=float('nan')):.1f}x to {max((v['degradation_factor'] for k, v in results.items() if k.startswith('ml_')), default=float('nan')):.1f}x, even though they were
+Feature-based regressors degrade by {_fmt_range([v['degradation_factor'] for k, v in results.items() if k.startswith('ml_')])}, even though they were
 given the corrected speciation columns and the interaction terms as inputs.
 Having the features is not the same as having the physics.
+
+Note also that the tree ensembles FIT BETTER in range than the mechanistic
+model ({min((v['in_range_rmse'] for k, v in results.items() if k.startswith('ml_')), default=float('nan')):.4f} against {in_r:.4f}). The trade is explicit: flexibility
+wins where data exist, derived physics wins where they do not.
 
 This is what the word "Prediction" in the project title refers to. It is not a
 claim of lower in-range error -- that claim is false, and this project's own

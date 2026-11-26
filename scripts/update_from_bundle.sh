@@ -66,13 +66,21 @@ git config --global --add safe.directory "$REPO" 2>/dev/null || true
 CURRENT=$(git -C "$REPO" rev-parse --short HEAD)
 echo "    current HEAD: $CURRENT"
 
-if [[ -n "$(git -C "$REPO" status --porcelain)" ]]; then
+# Only TRACKED modifications can block a fast-forward. Untracked files are
+# fine -- git itself refuses the pull if it would overwrite one, and script
+# outputs (gate reports, caches) routinely leave untracked files behind. An
+# earlier version refused on any porcelain output, so running a gate once
+# deadlocked every later update.
+if [[ -n "$(git -C "$REPO" status --porcelain --untracked-files=no)" ]]; then
     echo
-    git -C "$REPO" status --short | sed 's/^/      /'
-    die "You have uncommitted changes. Commit or stash them first:
+    git -C "$REPO" status --short --untracked-files=no | sed 's/^/      /'
+    die "You have uncommitted changes to TRACKED files. Commit or stash first:
       cd $REPO && git stash"
 fi
-ok "working tree clean"
+ok "no uncommitted changes to tracked files"
+
+UNTRACKED=$(git -C "$REPO" ls-files --others --exclude-standard | wc -l)
+[[ "$UNTRACKED" -gt 0 ]] && echo "    ($UNTRACKED untracked file(s) present; not a problem)"
 
 # ---------------------------------------------------------------- verify ----
 say "3/6  Verifying the bundle before touching anything"

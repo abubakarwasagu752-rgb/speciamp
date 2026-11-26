@@ -53,6 +53,7 @@ _PEPTIDES: list[Peptide] = [
         ),
         uniprot="P13068",
         source="Gross & Morell 1971; UniProt P13068 (mature 34-mer)",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
     Peptide(
         name="nisin_Z",
@@ -67,6 +68,7 @@ _PEPTIDES: list[Peptide] = [
         ),
         uniprot="P29559",
         source="Mulders et al. 1991; UniProt P29559",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
     Peptide(
         name="lacticin_3147_A1",
@@ -102,14 +104,21 @@ _PEPTIDES += [
         ),
         uniprot="P29430",
         source="Henderson et al. 1992; UniProt P29430",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
     Peptide(
         name="enterocin_A",
         sequence="TTHSGKYYGNGVYCTKNKCTVDWAKATTCIAGMSIGGFLGGAIPGKC",
         blocked_cys=(13, 18, 28, 46),
         notes="Class IIa from Enterococcus faecium.",
-        uniprot="Q47765",
-        source="Aymerich et al. 1996",
+        uniprot="Q47784",
+        source=(
+            "Aymerich, Holo, Havarstein, Hugas, Garriga & Nes 1996, "
+            "Appl Environ Microbiol 62:1676-1682. Accession corrected from "
+            "Q47765 to Q47784 (BactiBase BAC088) after Gate 1 reported a "
+            "position-1 mismatch. The mature peptide follows an 18-residue "
+            "leader, so expect a SUBSTRING match at offset 18."
+        ),
     ),
     Peptide(
         name="sakacin_P",
@@ -125,6 +134,7 @@ _PEPTIDES += [
         notes="Class IIa from Leuconostoc gelidum.",
         uniprot="P34034",
         source="Hastings et al. 1991",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
 ]
 
@@ -143,6 +153,7 @@ _PEPTIDES += [
         ),
         uniprot="Q9X2V7",
         source="Salomon & Farias 1992; Bayro et al. 2003",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
     Peptide(
         name="lactoferricin_B",
@@ -194,8 +205,14 @@ _PEPTIDES += [
             "strongest positive control available for the charge-switching "
             "term in the model."
         ),
-        uniprot="P81175",
-        source="Lee et al. 1997",
+        uniprot="P80710",
+        source=(
+            "Lee, Zhao, Cho, Harwig, Cooper & Lehrer 1997, FEBS Lett 400:158-162. "
+            "Accession corrected from P81175 to P80710 after Gate 1 reported a "
+            "position-1 mismatch: P81175 is a different Styela clava protein "
+            "(starts YQLESQ). The 23-residue sequence itself was confirmed "
+            "correct against the primary reference."
+        ),
     ),
     Peptide(
         name="magainin_2",
@@ -203,6 +220,7 @@ _PEPTIDES += [
         notes="One histidine; weak pH switching. Negative control.",
         uniprot="P11006",
         source="Zasloff 1987",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
     Peptide(
         name="LL37",
@@ -213,6 +231,7 @@ _PEPTIDES += [
         ),
         uniprot="P49913",
         source="Gudmundsson et al. 1996",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
     Peptide(
         name="melittin",
@@ -221,6 +240,7 @@ _PEPTIDES += [
         notes="No histidine, no acidic residues; nearly pH-invariant charge.",
         uniprot="P01501",
         source="Habermann & Jentsch 1967",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
     Peptide(
         name="indolicidin",
@@ -229,6 +249,7 @@ _PEPTIDES += [
         notes="Trp-rich, short, no histidine. Hydrophobicity contrast.",
         uniprot="P33046",
         source="Selsted et al. 1992",
+        sequence_verified=True,  # Gate 1: SUBSTRING match vs UniProt
     ),
     Peptide(
         name="buforin_II",

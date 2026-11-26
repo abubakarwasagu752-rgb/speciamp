@@ -84,6 +84,22 @@ def fetch_fasta(accession: str) -> str | None:
     return None
 
 
+def best_window_identity(lib: str, up: str) -> float:
+    """Highest fractional identity of ``lib`` against any window of ``up``.
+
+    Used to separate a genuinely wrong sequence (high local identity, a few
+    differing residues) from a wrong accession (no meaningful similarity
+    anywhere in the entry).
+    """
+    if not lib or not up or len(lib) > len(up):
+        return 0.0
+    best = 0
+    for off in range(len(up) - len(lib) + 1):
+        matches = sum(1 for x, y in zip(lib, up[off:], strict=False) if x == y)
+        best = max(best, matches)
+    return best / len(lib)
+
+
 def first_difference(a: str, b: str) -> str:
     """Human-readable description of where two sequences first diverge."""
     for i, (x, y) in enumerate(zip(a, b, strict=False)):
@@ -128,9 +144,20 @@ def verify_one(name: str, pep) -> VerificationRecord:
             f"mature peptide found at offset {idx} "
             f"(leader of {idx} residues cleaved)",
         )
+    # Before declaring the sequence wrong, ask whether the ACCESSION is wrong.
+    # A library sequence that shares no appreciable window with the entry is
+    # almost certainly being compared against a different protein.
+    best = best_window_identity(lib, up)
+    if best < 0.4:
+        return VerificationRecord(
+            name, pep.uniprot, "wrong_accession", len(lib), len(up), None,
+            f"best local identity only {best:.0%}; this accession looks like a "
+            f"different protein (entry starts {up[:6]}, library starts "
+            f"{lib[:6]}). Check the accession before touching the sequence.",
+        )
     return VerificationRecord(
         name, pep.uniprot, "mismatch", len(lib), len(up), None,
-        first_difference(lib, up),
+        f"best local identity {best:.0%}; " + first_difference(lib, up),
     )
 
 
@@ -161,18 +188,24 @@ def main() -> int:
 
     print("\n" + "=" * 70)
     print("SUMMARY")
-    for status in ["exact", "substring", "mismatch", "no_accession",
-                   "fetch_failed", "skipped"]:
+    for status in ["exact", "substring", "mismatch", "wrong_accession",
+                   "no_accession", "fetch_failed", "skipped"]:
         if status in counts:
             print(f"  {status:<14} {counts[status]}")
 
     problems = [r for r in records if r.status == "mismatch"]
+    bad_acc = [r for r in records if r.status == "wrong_accession"]
     manual = [r for r in records if r.status in ("no_accession", "skipped")]
 
     if problems:
         print("\nMISMATCHES -- these sequences are WRONG and must be corrected")
         print("in src/speciamp/peptide/library.py before any result is trusted:")
         for r in problems:
+            print(f"  {r.name}: {r.detail}")
+    if bad_acc:
+        print("\nWRONG ACCESSION -- the sequence may well be fine; the accession")
+        print("points at a different protein. Fix the accession, then re-run:")
+        for r in bad_acc:
             print(f"  {r.name}: {r.detail}")
     if manual:
         print("\nNeeds manual verification against the cited primary source:")
@@ -187,7 +220,7 @@ def main() -> int:
         print("Set sequence_verified=True in library.py only for entries "
               "reported as 'exact' or 'substring'.")
 
-    if args.strict and (problems or
+    if args.strict and (problems or bad_acc or
                         any(r.status == "fetch_failed" for r in records)):
         return 1
     return 0

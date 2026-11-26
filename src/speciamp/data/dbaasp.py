@@ -32,7 +32,15 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-DBAASP_BASE = "https://dbaasp.org/api/v1"
+# The v3/v4 public API is keyless and lives at /peptides, NOT /api/v1.
+# The old path returns an HTML page, which surfaced as
+# "Expecting value: line 1 column 1 (char 0)" when the client tried to parse
+# it as JSON. Parameter names are dotted (sequence.value, not sequence) and
+# pagination is limit/offset.
+# Spec: https://dbaasp.org/v3/api-docs
+DBAASP_BASE = "https://dbaasp.org"
+DBAASP_PEPTIDES = f"{DBAASP_BASE}/peptides"
+DBAASP_HEADERS = {"Accept": "application/json"}
 DEFAULT_TIMEOUT = 60
 DEFAULT_RETRIES = 4
 DEFAULT_BACKOFF = 2.0
@@ -272,26 +280,38 @@ class DBAASPClient:
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", key)[:180]
         return self.cache_dir / f"{safe}.json"
 
-    def get(self, endpoint: str, params: dict[str, Any] | None = None) -> Any:
+    def _request(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        """GET a URL as JSON, with caching and retry on transient failures."""
         import requests
 
         params = params or {}
-        key = endpoint + "_" + "_".join(f"{k}={v}" for k, v in sorted(params.items()))
+        key = url.replace(DBAASP_BASE, "") + "_" + "_".join(
+            f"{k}={v}" for k, v in sorted(params.items()))
         cache_file = self._cache_path(key)
         if self.use_cache and cache_file.exists():
             logger.debug("cache hit: %s", cache_file.name)
             return json.loads(cache_file.read_text())
 
-        url = f"{DBAASP_BASE}/{endpoint.lstrip('/')}"
         last_err: Exception | None = None
         for attempt in range(1, self.retries + 1):
             try:
-                resp = requests.get(url, params=params, timeout=self.timeout)
+                resp = requests.get(url, params=params, headers=DBAASP_HEADERS,
+                                    timeout=self.timeout)
                 if resp.status_code == 200:
-                    data = resp.json()
+                    try:
+                        data = resp.json()
+                    except ValueError as exc:
+                        # Almost always means the endpoint returned HTML.
+                        snippet = (resp.text or "")[:120].replace("\n", " ")
+                        raise RuntimeError(
+                            f"response was not JSON (got {resp.headers.get('content-type')}): "
+                            f"{snippet!r}. Check the endpoint path."
+                        ) from exc
                     if self.use_cache:
                         cache_file.write_text(json.dumps(data))
                     return data
+                if resp.status_code == 404:
+                    return None
                 if resp.status_code in (429, 500, 502, 503, 504):
                     logger.warning("HTTP %s on %s (attempt %d/%d)",
                                    resp.status_code, url, attempt, self.retries)
@@ -303,25 +323,65 @@ class DBAASPClient:
                                exc, attempt, self.retries)
             if attempt < self.retries:
                 time.sleep(self.backoff * attempt)
-        raise RuntimeError(f"DBAASP request failed after {self.retries} attempts: "
-                           f"{url} ({last_err})")
+        raise RuntimeError(
+            f"DBAASP request failed after {self.retries} attempts: {url} ({last_err})"
+        )
+
+    def get_peptide(self, peptide_id: str | int) -> dict[str, Any] | None:
+        """Full record for one peptide, including ``targetActivities``.
+
+        The search listing does not carry activity data, so the per-peptide
+        endpoint has to be hit for every candidate. Responses are cached, so a
+        re-run or a resumed job costs nothing.
+        """
+        pid = "".join(ch for ch in str(peptide_id) if ch.isdigit())
+        if not pid:
+            return None
+        data = self._request(f"{DBAASP_PEPTIDES}/{pid}")
+        return data if isinstance(data, dict) else None
+
+    def search(self, limit: int = 100, offset: int = 0,
+               **filters: Any) -> list[dict[str, Any]]:
+        """One page of the peptide search.
+
+        ``filters`` take the API's dotted names, e.g.
+        ``search(**{"targetGroup.value": "Gram+"})``.
+        """
+        params: dict[str, Any] = {"limit": limit, "offset": offset, **filters}
+        payload = self._request(DBAASP_PEPTIDES, params)
+        if payload is None:
+            return []
+        if isinstance(payload, dict):
+            for key in ("data", "content", "results", "peptides"):
+                if isinstance(payload.get(key), list):
+                    return payload[key]
+            return []
+        return payload if isinstance(payload, list) else []
 
     def iter_peptides(self, limit: int | None = None,
+                      with_activities: bool = True,
                       **query: Any) -> Iterator[dict[str, Any]]:
-        """Page through peptide records.
+        """Page through peptides, optionally fetching full activity records.
 
-        DBAASP's pagination has varied across versions; this handles both the
-        ``{'data': [...]}`` envelope and a bare list response, and stops on a
-        short page.
+        With ``with_activities`` the per-peptide endpoint is called for each
+        hit, which is one request per peptide. That is slow on a first run and
+        free afterwards thanks to the cache.
         """
         offset, seen = 0, 0
         while True:
-            params = {"limit": PAGE_SIZE, "offset": offset, **query}
-            payload = self.get("peptides", params)
-            batch = payload.get("data", payload) if isinstance(payload, dict) else payload
+            batch = self.search(limit=PAGE_SIZE, offset=offset, **query)
             if not batch:
                 return
             for rec in batch:
+                if with_activities and not rec.get("targetActivities"):
+                    pid = _first(rec, "id", "peptideId", "dbaaspId")
+                    if pid is not None:
+                        try:
+                            full = self.get_peptide(pid)
+                            if full:
+                                rec = {**rec, **full}
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("detail fetch failed for %s: %s", pid, exc)
                 yield rec
                 seen += 1
                 if limit and seen >= limit:

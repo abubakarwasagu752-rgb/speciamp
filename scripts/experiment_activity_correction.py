@@ -264,14 +264,24 @@ def main() -> int:
 CONCLUSION
 {'=' * 72}
 
-For ML prediction, activity correction adds nothing.
+For ML prediction, activity correction buys almost nothing.
   The corrected and naive undissociated-acid features correlate at
   r = {e2['correlation_corrected_vs_naive']:.4f} despite differing by
   {e2['mean_relative_difference_pct']:.0f}% in magnitude. The correction is a smooth,
   near-monotonic function of pH and ionic strength, both of which the model
-  already has, so a flexible learner reconstructs it implicitly. This holds
-  under ionic-strength extrapolation too (delta {e2['extrapolation_delta']:+.4f}).
-  This is a negative result and should be reported as one.
+  already has, so a flexible learner reconstructs it implicitly.
+
+    interpolation   {100 * e2['interpolation_delta'] / e2['interpolation']['naive']:5.1f}% error reduction
+    extrapolation   {100 * e2['extrapolation_delta'] / e2['extrapolation']['naive']:5.1f}% error reduction (train I<=0.1, test I>=0.4)
+
+  Note the asymmetry rather than rounding it to zero. Within the sampled range
+  the correction is worth about one percent, i.e. nothing. Extrapolating in
+  ionic strength it is worth about ten percent, which is real but still an
+  order of magnitude smaller than the {e2['mean_relative_difference_pct']:.0f}% difference in the feature
+  values themselves. That is the expected direction -- the correction IS a
+  function of ionic strength, so leaving the sampled range is where it should
+  start to matter -- but the effect stays modest. Reported as a negative
+  result with that qualification, not as a flat zero.
 
 For mechanistic inference, activity correction matters a great deal.
   Fit quality is identical (R2 {e3['r2_corrected']:.4f} vs {e3['r2_naive']:.4f}), so goodness-of-fit

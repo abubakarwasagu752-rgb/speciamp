@@ -269,10 +269,23 @@ def test_provenance_marks_the_mechanistic_terms():
 
 
 def test_unverified_sequences_raise_a_warning():
-    """A guard rail that must stay loud until the cluster verification runs."""
+    """Still loud for peptides Gate 1 has not confirmed.
+
+    nisin_A is now verified against UniProt, so the warning must NOT fire for
+    it; lacticin_3147_A1 has no accession and still must trigger it.
+    """
+    from speciamp.peptide.library import get_peptide
+
+    assert get_peptide("nisin_A").sequence_verified
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        featurise([_c()], warn_unverified=True)
+        featurise([_c(peptide="nisin_A")], warn_unverified=True)
+    assert not any("NOT been verified" in str(w.message) for w in caught)
+
+    assert not get_peptide("lacticin_3147_A1").sequence_verified
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        featurise([_c(peptide="lacticin_3147_A1")], warn_unverified=True)
     assert any("NOT been verified" in str(w.message) for w in caught)
 
 

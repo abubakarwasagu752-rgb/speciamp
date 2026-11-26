@@ -300,3 +300,71 @@ def test_audit_summary_renders():
     text = rep.summary()
     assert "pH-coverage audit" in text
     assert "VERDICT" in text
+
+
+
+# ---------------------------------------------------------------------------
+# DBAASP v3 API surface
+# ---------------------------------------------------------------------------
+
+def test_api_base_points_at_the_v3_peptides_endpoint():
+    """The old /api/v1 path returned HTML, which the client then tried to parse
+    as JSON and reported as 'Expecting value: line 1 column 1 (char 0)'.
+
+    The keyless v3/v4 API lives at /peptides.
+    """
+    from speciamp.data.dbaasp import DBAASP_HEADERS, DBAASP_PEPTIDES
+
+    assert DBAASP_PEPTIDES == "https://dbaasp.org/peptides"
+    assert "api/v1" not in DBAASP_PEPTIDES
+    assert DBAASP_HEADERS["Accept"] == "application/json"
+
+
+def test_client_exposes_search_and_detail_separately():
+    """Activity data lives on the per-peptide endpoint, not the search listing,
+    so both calls are needed to build the dataset."""
+    from speciamp.data.dbaasp import DBAASPClient
+
+    for method in ("search", "get_peptide", "iter_peptides"):
+        assert callable(getattr(DBAASPClient, method))
+
+
+def test_search_unwraps_common_envelope_shapes(tmp_path, monkeypatch):
+    """The API has returned bare lists and several dict envelopes across
+    versions; the client must handle both without a schema guess."""
+    from speciamp.data.dbaasp import DBAASPClient
+
+    client = DBAASPClient(cache_dir=tmp_path, use_cache=False)
+    for payload, expected in [
+        ([{"id": 1}], 1),
+        ({"data": [{"id": 1}, {"id": 2}]}, 2),
+        ({"content": [{"id": 1}]}, 1),
+        ({"results": [{"id": 1}]}, 1),
+        ({"unexpected": "shape"}, 0),
+        (None, 0),
+    ]:
+        monkeypatch.setattr(client, "_request",
+                            lambda *a, _p=payload, **k: _p)
+        assert len(client.search()) == expected
+
+
+def test_get_peptide_strips_non_digits_from_id(tmp_path, monkeypatch):
+    from speciamp.data.dbaasp import DBAASPClient
+
+    client = DBAASPClient(cache_dir=tmp_path, use_cache=False)
+    seen = {}
+
+    def fake(url, params=None):
+        seen["url"] = url
+        return {"id": 123}
+
+    monkeypatch.setattr(client, "_request", fake)
+    client.get_peptide("DBAASP:123")
+    assert seen["url"].endswith("/123")
+
+
+def test_get_peptide_rejects_an_id_with_no_digits(tmp_path):
+    from speciamp.data.dbaasp import DBAASPClient
+
+    client = DBAASPClient(cache_dir=tmp_path, use_cache=False)
+    assert client.get_peptide("not-an-id") is None
