@@ -625,3 +625,43 @@ def test_paired_comparison_degrades_gracefully_without_fold_data():
     assert delta == pytest.approx(0.10)
     assert p is None
     assert "unavailable" in verdict
+
+
+# ---------------------------------------------------------------------------
+# Guard against reporting unfitted parameters as results
+# ---------------------------------------------------------------------------
+
+def test_unfitted_parameters_are_left_untouched_by_fit():
+    """fit() must not appear to 'recover' parameters it never optimised.
+
+    The MICs cancel out of FICI on the isobole, so log10_mic_ha and alpha are
+    not identifiable from checkerboard indices and fit() leaves them at their
+    initial values. Two experiment scripts previously printed those untouched
+    defaults as fitted results -- one quoted a '+99.5% MIC error' that was
+    simply the default compared against the truth, and another reported
+    'alpha 0.300 (true 0.250)' as a recovery. Both numbers were meaningless.
+    """
+    X = _checkerboard()
+    y = _generate(X, TRUE)
+    model = MechanisticInteractionModel()
+    before = {k: getattr(model.params, k)
+              for k in MechanisticParams.__dataclass_fields__}
+    res = model.fit(X, y)
+
+    for name in MechanisticParams.__dataclass_fields__:
+        if name in res.free_names:
+            continue
+        assert getattr(res.params, name) == before[name], (
+            f"{name} is not in free_names yet changed during fit; either fit it "
+            "or do not report it"
+        )
+
+
+def test_fit_result_names_exactly_what_it_optimised():
+    """free_names is the contract a reporting layer must consult."""
+    X = _checkerboard()
+    res = MechanisticInteractionModel().fit(X, _generate(X, TRUE))
+    assert set(res.free_names) == set(MechanisticInteractionModel.DEFAULT_FREE)
+    assert set(res.standard_errors()) <= set(res.free_names)
+    assert "log10_mic_ha" not in res.free_names
+    assert "alpha" not in res.free_names

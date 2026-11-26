@@ -316,8 +316,15 @@ def main() -> int:
                          & (relevant["ionic_strength_M"] >= 0.1)
                          & (relevant["ionic_strength_M"] <= 0.4)]
 
-    worst = (relevant.loc[relevant["overestimate_pct"].idxmax()]
-             if len(relevant) else grid.iloc[0])
+    # The maximum within the window tends to land exactly on its lower edge,
+    # because relative bias grows as the undissociated fraction shrinks. That
+    # is real physics, but quoting a maximum pinned to an arbitrary cutoff is
+    # not informative. Report the worst case from well inside the window, where
+    # the acid is unambiguously at an inhibitory level.
+    core = relevant[relevant["undissoc_corrected_mM"] >= 4.0 * lo_mM]
+    worst_pool = core if len(core) else relevant
+    worst = (worst_pool.loc[worst_pool["overestimate_pct"].idxmax()]
+             if len(worst_pool) else grid.iloc[0])
     by_acid = (relevant.groupby("acid")["overestimate_pct"]
                .agg(["median", "max"]).sort_values("median", ascending=False))
 
@@ -353,26 +360,29 @@ def main() -> int:
         "-" * 72,
         f"  all relevant conditions   median {relevant['overestimate_pct'].median():6.2f}   "
         f"p90 {relevant['overestimate_pct'].quantile(0.9):6.2f}   "
-        f"max {relevant['overestimate_pct'].max():6.2f}",
+        f"p99 {relevant['overestimate_pct'].quantile(0.99):6.2f}",
+        "",
+        "  Quote the median and p90. The maximum is not a stable statistic here:",
+        "  relative bias grows without bound as the undissociated fraction falls,",
+        f"  so the largest value inside the window tends to sit on its {lo_mM} mM edge",
+        "  and moves if that cutoff moves.",
         f"  monoprotic acids          median {mono['overestimate_pct'].median():6.2f}   "
-        f"p90 {mono['overestimate_pct'].quantile(0.9):6.2f}   "
-        f"max {mono['overestimate_pct'].max():6.2f}",
+        f"p90 {mono['overestimate_pct'].quantile(0.9):6.2f}",
         f"  polyprotic acids          median {poly['overestimate_pct'].median():6.2f}   "
-        f"p90 {poly['overestimate_pct'].quantile(0.9):6.2f}   "
-        f"max {poly['overestimate_pct'].max():6.2f}",
+        f"p90 {poly['overestimate_pct'].quantile(0.9):6.2f}",
         f"  food band (pH 4.0-6.5,    median {food_band['overestimate_pct'].median():6.2f}   "
-        f"p90 {food_band['overestimate_pct'].quantile(0.9):6.2f}   "
-        f"max {food_band['overestimate_pct'].max():6.2f}",
+        f"p90 {food_band['overestimate_pct'].quantile(0.9):6.2f}",
         "   I 0.1-0.4 M)",
         "",
-        f"Largest defensible case: {worst['acid']} at pH {worst['pH']:.2f}, "
+        f"Worst case well inside the window ([HA] >= {4.0 * lo_mM:.1f} mM): "
+        f"{worst['acid']} at pH {worst['pH']:.2f}, "
         f"I = {worst['ionic_strength_M']:.2f} M",
         f"  {worst['overestimate_pct']:.1f}% overestimate at "
         f"[HA] = {worst['undissoc_corrected_mM']:.3f} mM",
         f"  (conditional pKa1 {worst['pka1_conditional']:.3f} vs thermodynamic "
         f"{worst['pka1_thermo']:.3f})",
         "",
-        "By acid, inhibitory window (median first)",
+        "By acid, inhibitory window (median first; max is edge-sensitive)",
         "-" * 72,
         by_acid.round(2).to_string(),
         "",

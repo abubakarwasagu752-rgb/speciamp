@@ -191,19 +191,20 @@ def experiment_3_mechanistic() -> dict:
 
     # On the isobole the MICs cancel out of FICI, so the quantity that carries
     # the bias is the interaction strength itself.
-    mic_true = 10 ** true.log10_mic_ha * 1000
-    mic_corr = 10 ** res_corr.params.log10_mic_ha * 1000
-    mic_naive = 10 ** res_naive.params.log10_mic_ha * 1000
+    # NOTE: log10_mic_ha is NOT in DEFAULT_FREE. On the isobole the MICs cancel
+    # out of FICI, so they are not identifiable from checkerboard indices and
+    # fit() leaves them at their initial values. An earlier version of this
+    # script reported 10**log10_mic_ha as an "inferred MIC" and quoted a +99.5%
+    # error, which was simply the untouched default compared against the truth.
+    # The identifiable quantity, and the one that carries the bias, is the
+    # interaction strength.
     syn_bias = (100 * (res_naive.params.gamma_syn - true.gamma_syn)
                 / true.gamma_syn)
 
     return {
         "r2_corrected": res_corr.r2, "r2_naive": res_naive.r2,
         "parameters": params,
-        "inferred_mic_undissociated_mM": {
-            "true": mic_true, "corrected": mic_corr, "naive": mic_naive,
-            "naive_pct_error": 100 * (mic_naive - mic_true) / mic_true,
-        },
+        "fitted_parameters": list(MechanisticInteractionModel.DEFAULT_FREE),
         "synergy_strength_pct_bias_naive": syn_bias,
     }
 
@@ -252,11 +253,10 @@ def main() -> int:
     log.info("  %-20s%9s%11s%11s", "parameter", "true", "corrected", "naive")
     for k, v in e3["parameters"].items():
         log.info("  %-20s%9.3f%11.3f%11.3f", k, v["true"], v["corrected"], v["naive"])
-    m = e3["inferred_mic_undissociated_mM"]
-    log.info("\n  Inferred MIC of undissociated acid:")
-    log.info("    true %.3f mM | corrected %.3f mM | naive %.3f mM (%+.1f%% error)",
-             m["true"], m["corrected"], m["naive"], m["naive_pct_error"])
-    log.info("    Synergy strength bias under naive H-H: %+.1f%%\n",
+    log.info("\n  Fitted parameters: %s", ", ".join(e3["fitted_parameters"]))
+    log.info("  (the MICs cancel out of FICI on the isobole, so they are not")
+    log.info("   identifiable from checkerboard indices and are not fitted here)")
+    log.info("\n  Synergy strength bias under naive H-H: %+.1f%%\n",
              e3["synergy_strength_pct_bias_naive"])
 
     verdict = f"""
@@ -275,16 +275,16 @@ For ML prediction, activity correction adds nothing.
 
 For mechanistic inference, activity correction matters a great deal.
   Fit quality is identical (R2 {e3['r2_corrected']:.4f} vs {e3['r2_naive']:.4f}), so goodness-of-fit
-  gives no warning. But the naive treatment misstates the inhibitory
-  undissociated-acid concentration by {m['naive_pct_error']:+.1f}% and understates the
-  fitted synergy strength by {abs(e3['synergy_strength_pct_bias_naive']):.0f}%.
+  gives no warning. But the naive treatment understates the fitted synergy
+  strength by {abs(e3['synergy_strength_pct_bias_naive']):.0f}% ({e3['parameters']['gamma_syn']['naive']:.2f} against a true {e3['parameters']['gamma_syn']['true']:.2f}),
+  while the activity-corrected fit recovers it to {e3['parameters']['gamma_syn']['corrected']:.2f}.
 
 The implication for the paper:
-  The claim is NOT "our features predict better". It is that the quantity the
-  food-microbiology literature reports -- the undissociated acid concentration
-  at which inhibition occurs -- is systematically biased when computed with
-  thermodynamic pKa, and that the bias propagates into any mechanistic
-  parameter derived from it, invisibly, because the fit still looks good.
+  The claim is NOT "our features predict better". It is that computing
+  undissociated acid with thermodynamic pKa biases the mechanistic parameters
+  derived from it, invisibly, because the fit still looks good. A study using
+  the standard calculation would conclude the peptide-acid interaction is
+  weaker than it is.
 """
     log.info(verdict)
 

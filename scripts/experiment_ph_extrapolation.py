@@ -173,13 +173,16 @@ def main() -> int:
                               "degradation_factor": ratio,
                               "gamma_syn_fitted": fit.params.gamma_syn,
                               "gamma_syn_true": TRUE.gamma_syn,
-                              "alpha_fitted": fit.params.alpha,
-                              "alpha_true": TRUE.alpha}
+                              "gamma_ant_fitted": fit.params.gamma_ant,
+                              "gamma_ant_true": TRUE.gamma_ant,
+                              "fitted_parameters": list(fit.free_names)}
     log.info("  %-8s in-range %.4f   extrapolated %.4f   degraded %.2fx",
              "mech", in_r, out_r, ratio)
-    log.info("  parameters recovered from the acidic band alone:")
-    log.info("    gamma_syn %.3f (true %.3f)   alpha %.3f (true %.3f)",
-             fit.params.gamma_syn, TRUE.gamma_syn, fit.params.alpha, TRUE.alpha)
+    log.info("  parameters recovered from the acidic band alone (%s):",
+             ", ".join(fit.free_names))
+    log.info("    gamma_syn %.3f (true %.3f)   gamma_ant %.3f (true %.3f)",
+             fit.params.gamma_syn, TRUE.gamma_syn,
+             fit.params.gamma_ant, TRUE.gamma_ant)
 
     best_ml = min(
         (v["extrapolated_rmse"] for k, v in results.items() if k.startswith("ml_")),
