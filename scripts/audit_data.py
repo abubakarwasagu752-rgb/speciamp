@@ -29,9 +29,9 @@ Usage
     python scripts/audit_data.py --no-cache       # force refetch
 """
 
-import traceback
 from __future__ import annotations
 
+import traceback
 import argparse
 import json
 import logging
