@@ -461,3 +461,77 @@ def test_antagonism_term_raises_fici():
             X["acid_free_anion_M"].to_numpy(), X["acid_undissoc_frac"].to_numpy(),
             X["pep_charge"].to_numpy(), X["acid_total_M"].to_numpy())
     assert np.all(ant.predict_fici(*args) >= base.predict_fici(*args) - 1e-12)
+
+
+# ---------------------------------------------------------------------------
+# Paired ablation comparison
+# ---------------------------------------------------------------------------
+
+def test_paired_comparison_uses_folds_not_aggregates():
+    """Comparison must be paired across identical folds.
+
+    An earlier version compared the aggregate RMSE difference against the
+    two-fold dilution resolution. That is a category error: the dilution floor
+    bounds how precisely one MIC can be measured, not how small a difference
+    between two models averaged over hundreds of measurements can be resolved.
+    """
+    import json as _json
+
+    import pandas as pd
+
+    from speciamp.models.ml import _paired_fold_comparison
+
+    a = pd.Series({"RMSE_log10": 0.50,
+                   "fold_rmse": _json.dumps([0.50, 0.51, 0.49, 0.50, 0.50])})
+    b = pd.Series({"RMSE_log10": 0.40,
+                   "fold_rmse": _json.dumps([0.40, 0.41, 0.39, 0.40, 0.40])})
+    delta, p, verdict = _paired_fold_comparison(a, b)
+    assert delta == pytest.approx(0.10, abs=1e-6)
+    assert p is not None and p < 0.05
+    assert "consistent" in verdict
+
+
+def test_paired_comparison_detects_noise():
+    """A difference that flips sign across folds is not an improvement."""
+    import json as _json
+
+    import pandas as pd
+
+    from speciamp.models.ml import _paired_fold_comparison
+
+    a = pd.Series({"RMSE_log10": 0.50,
+                   "fold_rmse": _json.dumps([0.40, 0.60, 0.45, 0.55, 0.50])})
+    b = pd.Series({"RMSE_log10": 0.49,
+                   "fold_rmse": _json.dumps([0.55, 0.42, 0.52, 0.44, 0.52])})
+    delta, p, verdict = _paired_fold_comparison(a, b)
+    assert p is not None and p > 0.05
+    assert "NOT" in verdict
+
+
+def test_paired_comparison_flags_a_regression():
+    import json as _json
+
+    import pandas as pd
+
+    from speciamp.models.ml import _paired_fold_comparison
+
+    a = pd.Series({"RMSE_log10": 0.40,
+                   "fold_rmse": _json.dumps([0.40, 0.40, 0.40, 0.40, 0.40])})
+    b = pd.Series({"RMSE_log10": 0.50,
+                   "fold_rmse": _json.dumps([0.50, 0.50, 0.50, 0.50, 0.50])})
+    delta, _p, verdict = _paired_fold_comparison(a, b)
+    assert delta < 0
+    assert "NOT an improvement" in verdict
+
+
+def test_paired_comparison_degrades_gracefully_without_fold_data():
+    import pandas as pd
+
+    from speciamp.models.ml import _paired_fold_comparison
+
+    a = pd.Series({"RMSE_log10": 0.50})
+    b = pd.Series({"RMSE_log10": 0.40})
+    delta, p, verdict = _paired_fold_comparison(a, b)
+    assert delta == pytest.approx(0.10)
+    assert p is None
+    assert "unavailable" in verdict

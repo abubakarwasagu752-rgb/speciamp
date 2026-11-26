@@ -214,21 +214,52 @@ Two cases standard calculators get wrong, handled explicitly:
 
 ## Modelling strategy
 
-Feature blocks are the unit of the ablation, so each row of the ablation table
-answers a specific question:
+### The ablation is the experiment
 
-| Ablation row | Question it answers |
-|---|---|
-| `peptide_only` | How much is explained by the peptide alone? |
-| `peptide_plus_pH` | Does raw pH add anything? |
-| `peptide_plus_total_acid` | Does total acid concentration add anything? |
-| `naive_henderson_hasselbalch` | Does the *existing literature* treatment add anything? |
-| `full_speciation` | Do activity-corrected speciation features beat it? |
-| `full_speciation_plus_interaction` | Do the mechanistic cross terms H1–H5 earn their place? |
+| Ablation row | Question it answers | n features |
+|---|---|---|
+| `peptide_only` | How much is explained by the peptide alone? | 11 |
+| `peptide_plus_pH` | Does raw pH add anything? | 12 |
+| `peptide_charge_no_acid` | Peptide + charge + environment, **no acid** | 25 |
+| `acid_naive` | Base + acid, computed the way the literature does | **28** |
+| `acid_corrected` | Base + acid, activity-corrected | **28** |
+| `full_speciation` | Richer speciation description | 39 |
+| `full_speciation_plus_interaction` | Do cross terms H1–H5 earn their place? | 46 |
 
-The comparison that matters for the paper's claim is
-`naive_henderson_hasselbalch` → `full_speciation`: it isolates the value of doing
-the thermodynamics properly, holding everything else fixed.
+`acid_naive` vs `acid_corrected` is **feature-count matched on an identical
+base**, differing only in whether undissociated acid was computed with
+thermodynamic or conditional pKₐ. Any difference is attributable to the
+chemistry and nothing else.
+
+This matters because an earlier design was not matched — it bundled the
+peptide-charge and environment blocks into the "speciation" arm — and a null
+control (synthetic target with *no* acid dependence) still reported a ~30%
+"improvement from speciation". `scripts/experiment_activity_correction.py`
+runs that null control as a standing guard.
+
+Comparisons are **paired across identical folds**, not judged by eyeballing two
+aggregate RMSEs.
+
+### The main finding, and it is partly negative
+
+Run `python scripts/experiment_activity_correction.py` to reproduce:
+
+| | ML prediction | Mechanistic inference |
+|---|---|---|
+| Does activity correction help? | **No** | **Yes, substantially** |
+| Evidence | corrected vs naive features correlate at r = 0.997; ΔRMSE ≈ 0 under both interpolation and ionic-strength extrapolation | fit quality identical (R² 0.995 vs 0.994), but parameters are biased |
+| Why | the correction is a smooth function of pH and ionic strength, which the model already has, so it reconstructs it implicitly | a fixed-form model cannot absorb a scale error into a free coefficient |
+| Consequence | — | inhibitory undissociated-acid concentration off by **+25%**; fitted synergy strength understated by **28%** |
+
+So the paper's claim is **not** "our features predict better". It is that the
+quantity the food-microbiology literature actually reports — the undissociated
+acid concentration at which inhibition occurs — is systematically biased when
+computed with thermodynamic pKₐ, and that bias propagates into every derived
+mechanistic parameter *invisibly*, because goodness-of-fit gives no warning.
+
+That is a stronger and more defensible claim than a marginal RMSE win, and it
+survives the obvious reviewer objection ("couldn't a flexible model just learn
+this?") because the answer is yes, it can — and we show it does.
 
 Splits are grouped by peptide sequence cluster and by target organism. Random
 splits would leak near-duplicate peptides between train and test and inflate scores,

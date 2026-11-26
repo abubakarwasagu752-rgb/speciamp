@@ -280,3 +280,62 @@ def test_featurise_is_deterministic():
     a = featurise([_c(), _c(pH=6.0)])
     b = featurise([_c(), _c(pH=6.0)])
     pd.testing.assert_frame_equal(a, b)
+
+
+# ---------------------------------------------------------------------------
+# Ablation design integrity
+# ---------------------------------------------------------------------------
+
+def test_headline_ablation_pair_is_feature_count_matched():
+    """acid_naive and acid_corrected must differ ONLY in the chemistry.
+
+    An earlier design bundled peptide-charge and environment blocks into the
+    'full speciation' arm, so the headline comparison silently tested three
+    things at once and reported a ~30% improvement on a null target. Matching
+    the feature count and base is what makes the comparison interpretable.
+    """
+    from speciamp.features import ABLATION_SETS, ACID_CORRECTED, ACID_NAIVE
+
+    naive = ABLATION_SETS["acid_naive"]
+    corrected = ABLATION_SETS["acid_corrected"]
+    assert len(naive) == len(corrected)
+    assert len(ACID_NAIVE) == len(ACID_CORRECTED)
+
+    # The only columns that differ between the two arms are the undissociated
+    # acid quantities. Note acid_total_M appears in both ACID_* tuples and is
+    # therefore shared, not differing.
+    differing = set(naive) ^ set(corrected)
+    assert differing == set(ACID_NAIVE) ^ set(ACID_CORRECTED)
+    assert all("undissoc" in f for f in differing)
+    assert differing == {
+        "acid_undissoc_M", "acid_undissoc_M_ideal",
+        "acid_undissoc_frac", "acid_undissoc_frac_ideal",
+    }
+
+    # Everything else is common to both arms, so nothing but the chemistry
+    # can explain a performance difference.
+    shared = set(naive) & set(corrected)
+    assert shared == set(naive) - set(ACID_NAIVE) | {"acid_total_M"}
+    assert "acid_total_M" in shared
+
+
+def test_naive_and_corrected_arms_share_the_same_base():
+    from speciamp.features import ABLATION_SETS
+    base_n = set(ABLATION_SETS["acid_naive"]) - set(ABLATION_SETS["acid_corrected"])
+    base_c = set(ABLATION_SETS["acid_corrected"]) - set(ABLATION_SETS["acid_naive"])
+    assert len(base_n) == len(base_c) == 2
+
+
+def test_peptide_charge_no_acid_contains_no_acid_features():
+    """The no-acid control must genuinely contain no acid information."""
+    from speciamp.features import ABLATION_SETS
+    for f in ABLATION_SETS["peptide_charge_no_acid"]:
+        assert not f.startswith("acid_"), f
+        assert "undissoc" not in f, f
+
+
+def test_declared_comparisons_reference_existing_sets():
+    from speciamp.features import ABLATION_COMPARISONS, ABLATION_SETS
+    for _title, a, b, _note in ABLATION_COMPARISONS:
+        assert a in ABLATION_SETS, a
+        assert b in ABLATION_SETS, b

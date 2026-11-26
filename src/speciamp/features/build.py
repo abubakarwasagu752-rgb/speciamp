@@ -104,25 +104,92 @@ ALL_FEATURES: tuple[str, ...] = tuple(
     f for block in FEATURE_BLOCKS.values() for f in block
 )
 
-# Nested feature sets for the ablation study. Each row of the manuscript's
-# ablation table is one of these.
+# ---------------------------------------------------------------------------
+# Ablation design
+# ---------------------------------------------------------------------------
+# The headline claim is that activity-corrected speciation beats the
+# Henderson-Hasselbalch treatment used in the existing literature. For that
+# comparison to mean anything, the two feature sets must differ ONLY in that
+# respect.
+#
+# An earlier version of this design failed that requirement: its
+# "full_speciation" set also added the peptide-charge and environment blocks,
+# so the comparison silently bundled three changes together. A null control --
+# a synthetic target with no acid dependence whatsoever -- still showed a ~30%
+# "improvement from speciation", because the extra blocks carried real signal.
+#
+# The fix is the matched pair below. ``acid_naive`` and ``acid_corrected`` have
+# the SAME number of features in the SAME roles on the SAME common base; the
+# only difference is whether the undissociated-acid quantities were computed
+# with thermodynamic pKa (the literature treatment) or with conditional pKa at
+# the solution's own ionic strength. Any difference between those two rows is
+# attributable to the chemistry and nothing else.
+
+#: Common base shared by both arms of the matched comparison.
+_COMMON_BASE: tuple[str, ...] = (
+    FEATURE_BLOCKS["peptide"] + FEATURE_BLOCKS["peptide_ph"]
+    + FEATURE_BLOCKS["environment"]
+)
+
+#: Three acid descriptors computed the way the existing literature computes
+#: them: Henderson-Hasselbalch with thermodynamic pKa, no activity correction.
+ACID_NAIVE: tuple[str, ...] = (
+    "acid_total_M", "acid_undissoc_M_ideal", "acid_undissoc_frac_ideal",
+)
+
+#: The same three descriptors, activity-corrected. Matched one-for-one.
+ACID_CORRECTED: tuple[str, ...] = (
+    "acid_total_M", "acid_undissoc_M", "acid_undissoc_frac",
+)
+
 ABLATION_SETS: dict[str, tuple[str, ...]] = {
+    # --- context rows: how much does each kind of information add at all? ---
     "peptide_only": FEATURE_BLOCKS["peptide"],
     "peptide_plus_pH": FEATURE_BLOCKS["peptide"] + ("pH",),
-    "peptide_plus_total_acid": (
-        FEATURE_BLOCKS["peptide"] + ("pH", "acid_total_M", "acid_logp")
-    ),
-    "naive_henderson_hasselbalch": (
-        FEATURE_BLOCKS["peptide"] + ("pH", "acid_total_M", "acid_logp",
-                                     "acid_undissoc_frac_ideal",
-                                     "acid_undissoc_M_ideal")
-    ),
+    "peptide_charge_no_acid": _COMMON_BASE,
+
+    # --- the matched comparison: identical except for the chemistry ---
+    "acid_naive": _COMMON_BASE + ACID_NAIVE,
+    "acid_corrected": _COMMON_BASE + ACID_CORRECTED,
+
+    # --- what the richer speciation description buys beyond those three ---
     "full_speciation": (
         FEATURE_BLOCKS["peptide"] + FEATURE_BLOCKS["peptide_ph"]
         + FEATURE_BLOCKS["speciation"] + FEATURE_BLOCKS["environment"]
     ),
     "full_speciation_plus_interaction": ALL_FEATURES,
 }
+
+#: Comparisons the interpretation layer should make, as
+#: ``(title, baseline_set, improved_set, what_it_tests)``. Declared here so the
+#: experimental design lives beside the feature definitions rather than being
+#: hard-coded in the reporting code.
+ABLATION_COMPARISONS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "Effect of activity-corrected thermodynamics",
+        "acid_naive", "acid_corrected",
+        "MATCHED comparison: same feature count, same base, differing only in "
+        "whether conditional pKa replaced thermodynamic pKa. This is the "
+        "paper's central methodological claim.",
+    ),
+    (
+        "Effect of the richer speciation description",
+        "acid_corrected", "full_speciation",
+        "Adds free anion, complexation, buffer capacity and interfacial terms. "
+        "Not feature-count matched, so read it as an upper bound.",
+    ),
+    (
+        "Effect of mechanistic interaction terms",
+        "full_speciation", "full_speciation_plus_interaction",
+        "Tests hypotheses H1-H5.",
+    ),
+    (
+        "Effect of any acid information at all",
+        "peptide_charge_no_acid", "full_speciation_plus_interaction",
+        "Sanity check. If this is null, no acid feature matters and the rows "
+        "above cannot be meaningful either.",
+    ),
+)
 
 
 @dataclass

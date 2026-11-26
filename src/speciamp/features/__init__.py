@@ -1,6 +1,9 @@
 """Feature construction joining speciation and peptide state."""
 from .build import (
+    ABLATION_COMPARISONS,
     ABLATION_SETS,
+    ACID_CORRECTED,
+    ACID_NAIVE,
     ALL_FEATURES,
     FEATURE_BLOCKS,
     Condition,
@@ -12,5 +15,6 @@ from .build import (
 
 __all__ = [
     "Condition", "featurise", "featurise_one", "design_grid",
-    "FEATURE_BLOCKS", "ALL_FEATURES", "ABLATION_SETS", "feature_provenance",
+    "FEATURE_BLOCKS", "ALL_FEATURES", "ABLATION_SETS", "ABLATION_COMPARISONS",
+    "ACID_NAIVE", "ACID_CORRECTED", "feature_provenance",
 ]
