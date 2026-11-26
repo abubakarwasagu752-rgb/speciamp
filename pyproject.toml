@@ -1,0 +1,108 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "speciamp"
+version = "0.1.0"
+description = "Speciation-aware prediction of pH-dependent interactions between antimicrobial peptides and food-relevant organic acids and their salts"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "CPE KMUTT" }]
+keywords = [
+    "antimicrobial peptides", "speciation", "food microbiology",
+    "predictive microbiology", "bacteriocin", "organic acids",
+]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Programming Language :: Python :: 3",
+]
+
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pandas>=2.0",
+    "scikit-learn>=1.3",
+    "matplotlib>=3.7",
+    "requests>=2.31",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Gradient boosting and explainability. CPU-only; fine on the login node.
+ml = [
+    "xgboost>=2.0",
+    "lightgbm>=4.0",
+    "shap>=0.44",
+    "pyarrow>=14.0",
+    "statsmodels>=0.14",
+]
+# GPU work. Install the torch build that matches the cluster's CUDA driver;
+# see scripts/setup_cluster_env.sh, which detects it rather than guessing.
+gpu = [
+    "torch>=2.1",
+]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "ruff>=0.3",
+    "mypy>=1.8",
+]
+docs = [
+    "jupyter>=1.0",
+    "seaborn>=0.13",
+]
+
+[project.scripts]
+speciamp-audit = "speciamp.cli:audit_main"
+speciamp-features = "speciamp.cli:features_main"
+speciamp-train = "speciamp.cli:train_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q --strict-markers"
+markers = [
+    "network: tests that need outbound network access (deselect with -m 'not network')",
+    "slow: long-running tests",
+    "gpu: requires a CUDA device",
+]
+
+[tool.ruff]
+line-length = 90
+target-version = "py310"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = [
+    "E501",    # line length is handled by the formatter
+    "B008",    # function call in default arg: fine for our dataclass defaults
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]
+"scripts/*" = ["E402"]   # sys.path manipulation before imports is intentional
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = false
+ignore_missing_imports = true
+files = ["src"]
+
+[tool.coverage.run]
+source = ["src/speciamp"]
+omit = ["*/cli.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
