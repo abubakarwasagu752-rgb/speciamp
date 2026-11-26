@@ -23,7 +23,6 @@ from speciamp.speciation import (
 )
 from speciamp.speciation.activity import conditional_pka, log_gamma, vant_hoff_pka
 
-
 # ---------------------------------------------------------------------------
 # Closed-form Henderson-Hasselbalch (ideal, activity_model="none")
 # ---------------------------------------------------------------------------
@@ -294,7 +293,7 @@ def test_multi_acid_ladders_are_exactly_independent_at_fixed_ph():
     short-circuited when pH is prescribed, so each ladder must be bit-identical
     to the same acid speciated alone.
     """
-    kw = dict(activity_model="none")
+    kw = {"activity_model": "none"}
     mixed = Solution(components=[
         AcidComponent("acetic", c_acid=0.02),
         AcidComponent("lactic", c_acid=0.03),

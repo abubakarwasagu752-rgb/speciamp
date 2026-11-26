@@ -70,7 +70,8 @@ def fetch_fasta(accession: str) -> str | None:
             resp = requests.get(url, timeout=TIMEOUT)
             if resp.status_code == 200:
                 lines = resp.text.strip().splitlines()
-                return "".join(l.strip() for l in lines if not l.startswith(">"))
+                return "".join(ln.strip() for ln in lines
+                               if not ln.startswith(">"))
             if resp.status_code == 404:
                 return None
             print(f"  HTTP {resp.status_code} for {accession} "
@@ -85,7 +86,7 @@ def fetch_fasta(accession: str) -> str | None:
 
 def first_difference(a: str, b: str) -> str:
     """Human-readable description of where two sequences first diverge."""
-    for i, (x, y) in enumerate(zip(a, b)):
+    for i, (x, y) in enumerate(zip(a, b, strict=False)):
         if x != y:
             lo = max(0, i - 5)
             return (f"first difference at position {i + 1}: "

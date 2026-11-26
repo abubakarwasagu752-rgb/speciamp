@@ -136,7 +136,7 @@ class Solution:
         nacl_M: float = 0.0,
         temperature_K: float = 298.15,
         activity_model: str = "davies",
-    ) -> "Solution":
+    ) -> Solution:
         """Convenience constructor for the common single-acid case."""
         if not 0.0 <= fraction_as_salt <= 1.0:
             raise ValueError("fraction_as_salt must be in [0, 1]")
@@ -211,7 +211,8 @@ class SpeciationResult:
             "anionic_charge_eqL": self.total_anionic_charge(acid_name),
             "titrant_charge_eqL": self.titrant_charge,
         }
-        for nm, c, f, in zip(names, self.species[acid_name], self.fractions[acid_name]):
+        for nm, c, f in zip(names, self.species[acid_name],
+                            self.fractions[acid_name], strict=True):
             out[f"c_{nm}_M"] = float(c)
             out[f"frac_{nm}"] = float(f)
         for i, pk in enumerate(self.conditional_pka[acid_name], start=1):
@@ -357,7 +358,8 @@ def speciate_at_pH(sol: Solution, pH: float) -> SpeciationResult:
     oh_conc = 0.0
     titrant = 0.0
 
-    for n_iter in range(1, MAX_ITER + 1):
+    for iteration in range(1, MAX_ITER + 1):
+        n_iter = iteration
         # Convert pH (activity) to free proton concentration
         lg_h = act.log_gamma(1, ionic_strength, sol.activity_model, 9.0,
                              sol.temperature_K)

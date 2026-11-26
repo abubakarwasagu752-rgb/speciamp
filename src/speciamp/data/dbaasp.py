@@ -25,9 +25,10 @@ import json
 import logging
 import re
 import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +509,6 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
             c[k] = c.get(k, 0) + 1
         return dict(sorted(c.items(), key=lambda kv: -kv[1]))
 
-    frac_explicit = len(explicit) / max(n, 1)
     spread = (iqr[1] - iqr[0]) if iqr else 0.0
 
     if n == 0:

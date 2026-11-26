@@ -28,7 +28,6 @@ from speciamp.peptide.ionization import (
 )
 from speciamp.peptide.library import PEPTIDES, get_peptide, list_peptides, unverified
 
-
 # ---------------------------------------------------------------------------
 # Literature anchors
 # ---------------------------------------------------------------------------
@@ -60,7 +59,8 @@ def test_nisin_A_more_pH_responsive_than_nisin_Z():
     """
     a, z = get_peptide("nisin_A"), get_peptide("nisin_Z")
     assert len(a.sequence) == len(z.sequence)
-    diffs = [i for i, (x, y) in enumerate(zip(a.sequence, z.sequence)) if x != y]
+    diffs = [i for i, (x, y) in enumerate(zip(a.sequence, z.sequence,
+                                               strict=True)) if x != y]
     assert diffs == [26], f"A/Z should differ only at index 26, got {diffs}"
     assert a.sequence[26] == "H" and z.sequence[26] == "N"
 

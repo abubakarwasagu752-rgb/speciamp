@@ -10,6 +10,7 @@ import pytest
 
 from speciamp.data.dbaasp import (
     ActivityRecord,
+    _parse_numeric,
     audit_ph_coverage,
     classify_target,
     extract_activities,
@@ -20,9 +21,7 @@ from speciamp.data.dbaasp import (
     parse_salt,
     to_mg_per_L,
     to_molar,
-    _parse_numeric,
 )
-
 
 # ---------------------------------------------------------------------------
 # Unit conversion

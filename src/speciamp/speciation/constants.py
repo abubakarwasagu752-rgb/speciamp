@@ -18,7 +18,7 @@ temperature correction; None means no correction is applied.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -266,7 +266,7 @@ def get_acid(name: str) -> Acid:
     if key in ACIDS:
         return ACIDS[key]
     raise KeyError(
-        f"Unknown acid {name!r}. Known: {sorted(set(a.name for a in ACIDS.values()))}"
+        f"Unknown acid {name!r}. Known: {sorted({a.name for a in ACIDS.values()})}"
     )
 
 
@@ -277,7 +277,7 @@ def get_cation(name: str) -> Cation:
         if k.lower() == key:
             return v
     raise KeyError(
-        f"Unknown cation {name!r}. Known: {sorted(set(c.name for c in CATIONS.values()))}"
+        f"Unknown cation {name!r}. Known: {sorted({c.name for c in CATIONS.values()})}"
     )
 
 

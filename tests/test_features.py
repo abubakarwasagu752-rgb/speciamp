@@ -28,9 +28,9 @@ from speciamp.features import (
 
 
 def _c(**kw) -> Condition:
-    base = dict(peptide="nisin_A", pH=5.5, acid="lactic",
-                acid_total_M=0.05, fraction_as_salt=0.5,
-                target_group="gram_positive")
+    base = {"peptide": "nisin_A", "pH": 5.5, "acid": "lactic",
+            "acid_total_M": 0.05, "fraction_as_salt": 0.5,
+            "target_group": "gram_positive"}
     base.update(kw)
     return Condition(**base)
 
@@ -135,12 +135,12 @@ def test_epsilon_polylysine_featurises_without_crashing():
 
 def test_undissociated_acid_falls_with_rising_pH():
     vals = [featurise_one(_c(pH=p))["acid_undissoc_M"] for p in [4.0, 5.0, 6.0, 7.0]]
-    assert all(a > b for a, b in zip(vals, vals[1:]))
+    assert all(a > b for a, b in zip(vals, vals[1:], strict=False))
 
 
 def test_peptide_charge_falls_with_rising_pH():
     vals = [featurise_one(_c(pH=p))["pep_charge"] for p in [4.0, 5.0, 6.0, 7.0]]
-    assert all(a > b for a, b in zip(vals, vals[1:]))
+    assert all(a > b for a, b in zip(vals, vals[1:], strict=False))
 
 
 def test_co_titration_is_captured_by_the_interaction_term():
