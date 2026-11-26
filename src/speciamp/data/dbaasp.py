@@ -467,22 +467,27 @@ def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
         if value is None:
             continue
 
-        medium = _first(act, "medium", "mediumName", "experimentalCondition")
+        medium_raw = _first(act, "medium", "mediumName", "experimentalCondition")
+        # Keep the object for pH inference (it matches on name AND description),
+        # but never let its repr reach the free-text notes that parse_ph and
+        # parse_salt search: "{'name': ...}" is not something to run regexes over.
+        medium_text = _name_and_description(medium_raw)
+        medium = _name(medium_raw) or None
         notes = " ".join(
             str(x) for x in [
-                medium,
-                _first(act, "note", "notes", "comment", default=""),
-                _first(act, "experimentalCondition", default=""),
+                medium_text,
+                _name(_first(act, "note", "notes", "comment", default="")),
+                _name(_first(act, "experimentalCondition", default="")),
             ] if x
         )
         ph, is_range = parse_ph(notes)
         if ph is not None:
             ph_source = "range_midpoint" if is_range else "explicit"
         else:
-            inferred = infer_ph_from_medium(medium)
+            inferred = infer_ph_from_medium(medium_raw)
             ph, ph_source = (inferred, "medium_inferred") if inferred else (None, "none")
 
-        species = str(_first(act, "targetSpecies", "species", "targetName", default=""))
+        species = _name(_first(act, "targetSpecies", "species", "targetName", default=""))
         out.append(ActivityRecord(
             peptide_id=pid,
             peptide_name=name,
@@ -490,9 +495,10 @@ def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
             target_species=species,
             target_group=classify_target(species),
             value=value,
-            unit=str(_first(act, "unit", "concentrationUnit", default="")),
-            measure=str(_first(act, "activityMeasureGroup", "activityMeasure",
-                               "measure", default="MIC")),
+            unit=_name(_first(act, "unit", "concentrationUnit", default="")),
+            measure=_name(_first(act, "activityMeasureValue",
+                                 "activityMeasureGroup", "activityMeasure",
+                                 "measure", default="MIC")) or "MIC",
             medium=medium,
             ph=ph,
             ph_source=ph_source,
