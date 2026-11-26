@@ -17,43 +17,52 @@ learned.
 
 Model
 -----
-Peptide potency scales with net charge. Writing Z(pH) for the peptide's net
-charge at the pH the organism experiences:
+FICI is defined *on the inhibition isobole*: it is the sum of fractional
+inhibitory concentrations at the dose pair that just inhibits, not a sum of
+dose fractions at arbitrary concentrations. An earlier version of this module
+got that wrong, and the error inverted the model's pH response -- because
+MIC_acid,total = MIC_HA / alpha_HA(pH) falls as pH drops, the sum of dose
+fractions *rose* at low pH exactly when the acid became more potent, so the
+model reported antagonism in the acidic range where the literature reports
+synergy. The formulation below is on the isobole and does not have that defect.
 
-    log10 MIC_P(pH) = log10 MIC_P_ref - alpha * (Z(pH) - Z_ref)
+Following Greco's interaction form on the equal-fraction ray:
 
-``alpha`` (decades of MIC per unit charge) is positive if cationicity helps,
-which is the expectation for membrane-active peptides.
+    2f + gamma * f^2 = 1,     FICI = 2f
 
-Weak-acid inhibition is driven by the undissociated, membrane-permeant form, so
-the acid's potency is approximately pH-independent *when expressed in terms of
-[HA]* -- that is the central result of weak-acid theory and the reason
-speciation matters at all:
+so that
 
-    MIC_acid,total(pH) = MIC_HA / alpha_HA(pH)
+    FICI = 2 * (sqrt(1 + gamma) - 1) / gamma      (-> 1 as gamma -> 0)
 
-Under Loewe additivity the fractional inhibitory concentration index is
+``gamma > 0`` is synergy (both agents needed at less than half their own MIC),
+``gamma = 0`` is Loewe additivity, ``gamma < 0`` is antagonism.
 
-    FICI_additive = [P]/MIC_P(pH) + [HA]/MIC_HA
+The project's contribution is to make ``gamma`` a function of speciation and
+peptide charge rather than a fitted constant:
 
-Real combinations deviate from additivity. We model the deviation in log space
-with two competing mechanisms, each with one parameter:
+    gamma = gamma_syn * s  -  gamma_ant * a
 
-    ln FICI = ln FICI_additive - gamma_syn * S + gamma_ant * A
+    s = alpha_HA(pH)      * Z+(pH)/Z_scale     co-action drive          [H2]
+    a = phi_anion(pH)     * Z+(pH)/Z_scale     ion-pairing drive        [H1]
 
-    S = co-action drive      = (normalised [HA]) * (normalised Z)      [H2]
-    A = ion-pairing drive    = (normalised [A-]_free) * (normalised Z) [H1]
+Both drivers are built from *intensive* quantities -- the undissociated mole
+fraction, the free-anion mole fraction and the peptide's net charge -- so gamma
+describes the interaction at a given chemical state and does not drift with
+dose. At low pH the acid is largely undissociated and the peptide is strongly
+cationic, so ``s`` is large and the model predicts synergy. At neutrality the
+acid is fully dissociated, ``s`` collapses and ``a`` dominates, so the model
+predicts antagonism from carboxylate ion-pairing. That crossover is derived
+from the thermodynamics, not fitted, which is what lets the model extrapolate
+to pH values it was never fitted at.
 
-``gamma_syn > 0`` produces synergy (FICI below additive) where permeant acid and
-cationic peptide coincide -- the co-titration hypothesis. ``gamma_ant > 0``
-produces antagonism where free carboxylate anion is abundant enough to ion-pair
-with the peptide and blunt its charge. The two drivers peak at different pH
-values, which is what gives the model a non-monotonic pH response without any
-free-form flexibility.
+Only two parameters govern the interaction, so the model is fittable from a
+handful of checkerboard points. Interpreting them is the point: if
+``gamma_syn`` fits to zero, the co-titration hypothesis is not supported, and
+that is a result worth reporting.
 
-Interpreting the fitted parameters is the point. If ``gamma_syn`` fits to zero,
-the co-titration hypothesis is not supported by the data, and that is a result
-worth reporting.
+Note on range: on the equal-fraction ray this form caps antagonism at FICI = 2
+as gamma -> -1. Combinations more antagonistic than that are reported at the
+cap rather than extrapolated, and ``fici_is_saturated`` flags them.
 """
 
 from __future__ import annotations
@@ -190,24 +199,30 @@ class MechanisticInteractionModel:
     experimental concentrations of each partner.
     """
 
-    #: Parameters fitted by default. ``z_ref`` is held fixed because it only
-    #: re-centres the charge scale and trades off exactly against
-    #: ``log10_mic_p_ref``.
-    DEFAULT_FREE = ("log10_mic_p_ref", "alpha", "log10_mic_ha",
-                    "gamma_syn", "gamma_ant")
+    #: Parameters fitted by default when the target is observed FICI.
+    #: The MICs cancel out of FICI on the isobole, so only the two interaction
+    #: strengths are identifiable from checkerboard indices -- which is why the
+    #: model needs so little data. Fit the MIC parameters separately from
+    #: single-agent MIC measurements via ``fit_potency`` if you need them.
+    DEFAULT_FREE = ("gamma_syn", "gamma_ant")
+
+    #: Parameters fitted when the target is single-agent potency.
+    POTENCY_FREE = ("log10_mic_p_ref", "alpha", "log10_mic_ha")
 
     def __init__(
         self,
         params: MechanisticParams | None = None,
         free: Sequence[str] | None = None,
-        charge_scale: float = 10.0,
+        charge_scale: float = 3.0,
         acid_scale: float = 0.05,
     ) -> None:
         self.params = params or MechanisticParams()
         self.free = tuple(free or self.DEFAULT_FREE)
         # Normalisation constants for the interaction drivers. Fixed rather
         # than fitted so that gamma_syn and gamma_ant stay comparable across
-        # datasets and interpretable in magnitude.
+        # datasets and interpretable in magnitude. charge_scale = 3 is a
+        # typical AMP net charge, so a driver of 1.0 means "fully undissociated
+        # acid meeting a typically cationic peptide".
         self.charge_scale = charge_scale
         self.acid_scale = acid_scale
         self.fit_result: FitResult | None = None
@@ -232,36 +247,101 @@ class MechanisticInteractionModel:
         frac = np.clip(np.asarray(undissoc_frac, dtype=float), 1e-12, 1.0)
         return np.power(10.0, p.log10_mic_ha) / frac
 
-    def _drivers(self, undissoc_M, free_anion_M, pep_charge):
+    def drivers(
+        self,
+        undissoc_frac: np.ndarray,
+        free_anion_frac: np.ndarray,
+        pep_charge: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The two intensive interaction drivers (s, a).
+
+        Built from mole fractions and net charge rather than concentrations,
+        so they describe the chemical state and do not drift with dose.
+        Only the cationic part of the charge is used: an anionic peptide
+        neither co-acts with a permeant acid nor ion-pairs with a carboxylate.
+        """
         z = np.clip(np.asarray(pep_charge, dtype=float), 0.0, None) / self.charge_scale
-        s = np.asarray(undissoc_M, dtype=float) / self.acid_scale * z
-        a = np.asarray(free_anion_M, dtype=float) / self.acid_scale * z
+        s = np.asarray(undissoc_frac, dtype=float) * z
+        a = np.asarray(free_anion_frac, dtype=float) * z
         return s, a
 
-    def predict_log_fici(
+    def interaction_gamma(
         self,
-        pep_conc: np.ndarray,
-        undissoc_M: np.ndarray,
-        free_anion_M: np.ndarray,
         undissoc_frac: np.ndarray,
+        free_anion_frac: np.ndarray,
         pep_charge: np.ndarray,
-        acid_total_M: np.ndarray,
         p: MechanisticParams | None = None,
     ) -> np.ndarray:
-        """Natural log of the predicted FICI."""
+        """Greco interaction coefficient. Positive is synergy."""
+        p = p or self.params
+        s, a = self.drivers(undissoc_frac, free_anion_frac, pep_charge)
+        return p.gamma_syn * s - p.gamma_ant * a
+
+    @staticmethod
+    def fici_from_gamma(gamma: np.ndarray) -> np.ndarray:
+        """Solve 2f + gamma f^2 = 1 on the equal-fraction ray; return FICI = 2f.
+
+        The gamma -> 0 limit is handled by series expansion rather than letting
+        the closed form divide by zero.
+        """
+        g = np.clip(np.asarray(gamma, dtype=float), -0.999999, None)
+        out = np.empty_like(g, dtype=float)
+        small = np.abs(g) < 1e-8
+        # FICI = 2(sqrt(1+g)-1)/g  ->  1 - g/4 + O(g^2)
+        out[small] = 1.0 - g[small] / 4.0
+        gs = g[~small]
+        out[~small] = 2.0 * (np.sqrt(1.0 + gs) - 1.0) / gs
+        return out
+
+    def predict_fici(
+        self,
+        undissoc_frac: np.ndarray,
+        free_anion_frac: np.ndarray,
+        pep_charge: np.ndarray,
+        p: MechanisticParams | None = None,
+    ) -> np.ndarray:
+        """Predicted FICI from the chemical state alone.
+
+        Note what is *absent* from the signature: doses. On the isobole the
+        MICs cancel out of FICI, so the interaction prediction needs only the
+        speciation and the peptide's charge. Doses are still needed to predict
+        whether a particular formulation inhibits -- see
+        :meth:`inhibition_margin`.
+        """
+        gamma = self.interaction_gamma(undissoc_frac, free_anion_frac, pep_charge, p)
+        return self.fici_from_gamma(gamma)
+
+    def predict_log_fici(self, *args, **kwargs) -> np.ndarray:
+        return np.log(self.predict_fici(*args, **kwargs))
+
+    @staticmethod
+    def fici_is_saturated(fici: np.ndarray, tol: float = 5e-3) -> np.ndarray:
+        """Flag points sitting at the FICI = 2 antagonism cap of this ray."""
+        return np.asarray(fici, dtype=float) >= 2.0 - tol
+
+    def inhibition_margin(
+        self,
+        pep_conc: np.ndarray,
+        acid_total_M: np.ndarray,
+        undissoc_frac: np.ndarray,
+        free_anion_frac: np.ndarray,
+        pep_charge: np.ndarray,
+        p: MechanisticParams | None = None,
+    ) -> np.ndarray:
+        """How far a given formulation sits from the inhibition boundary.
+
+        Returns ``fic_P + fic_A + gamma * fic_P * fic_A``. Values >= 1 are
+        predicted to inhibit; below 1 are not. This is the dose-dependent
+        counterpart to :meth:`predict_fici`, and the quantity a formulator
+        needs when checking a specific recipe.
+        """
         p = p or self.params
         mic_p = self.mic_peptide(pep_charge, p)
         mic_a = self.mic_acid_total(undissoc_frac, p)
-
         fic_p = np.asarray(pep_conc, dtype=float) / np.clip(mic_p, 1e-30, None)
         fic_a = np.asarray(acid_total_M, dtype=float) / np.clip(mic_a, 1e-30, None)
-        additive = np.clip(fic_p + fic_a, 1e-12, None)
-
-        s, a = self._drivers(undissoc_M, free_anion_M, pep_charge)
-        return np.log(additive) - p.gamma_syn * s + p.gamma_ant * a
-
-    def predict_fici(self, *args, **kwargs) -> np.ndarray:
-        return np.exp(self.predict_log_fici(*args, **kwargs))
+        gamma = self.interaction_gamma(undissoc_frac, free_anion_frac, pep_charge, p)
+        return fic_p + fic_a + gamma * fic_p * fic_a
 
     # -- fitting ----------------------------------------------------------
 
@@ -279,8 +359,8 @@ class MechanisticInteractionModel:
         and fitting in linear space would let a single antagonistic outlier
         dominate the whole fit.
         """
-        required = ["acid_undissoc_M", "acid_free_anion_M", "acid_undissoc_frac",
-                    "pep_charge", "acid_total_M", pep_conc_col]
+        required = ["acid_free_anion_M", "acid_undissoc_frac",
+                    "pep_charge", "acid_total_M"]
         missing = [c for c in required if c not in df.columns]
         if missing:
             raise KeyError(f"missing required columns: {missing}")
@@ -294,6 +374,11 @@ class MechanisticInteractionModel:
         sqrt_w = np.sqrt(np.clip(w, 0, None))
 
         cols = {c: df[c].to_numpy(dtype=float) for c in required}
+        # Free-anion MOLE FRACTION: the interaction drivers must be intensive,
+        # so the anion pool is normalised by the total acid rather than used
+        # as a concentration.
+        anion_frac = cols["acid_free_anion_M"] / np.clip(
+            cols["acid_total_M"], 1e-30, None)
 
         # Bounds must span the units actually in use. Peptide MICs expressed
         # in mol/L sit around 1e-6 to 1e-9, so a floor of -4 silently clips the
@@ -306,8 +391,8 @@ class MechanisticInteractionModel:
             # is fixed by mechanism, not by the optimiser. A parameter that
             # wants to go negative instead settles at zero, which reads
             # unambiguously as "this mechanism is not supported".
-            "gamma_syn": (0.0, 20.0),
-            "gamma_ant": (0.0, 20.0),
+            "gamma_syn": (0.0, 50.0),
+            "gamma_ant": (0.0, 50.0),
             "z_ref": (-10.0, 30.0),
         }
         if bounds:
@@ -319,9 +404,7 @@ class MechanisticInteractionModel:
         def residual(vec: np.ndarray) -> np.ndarray:
             p = self.params.updated(self.free, vec)
             pred = self.predict_log_fici(
-                cols[pep_conc_col], cols["acid_undissoc_M"],
-                cols["acid_free_anion_M"], cols["acid_undissoc_frac"],
-                cols["pep_charge"], cols["acid_total_M"], p,
+                cols["acid_undissoc_frac"], anion_frac, cols["pep_charge"], p,
             )
             return sqrt_w * (pred - log_y)
 
@@ -394,21 +477,27 @@ class MechanisticInteractionModel:
             for ph in ph_grid
         ]
         feats = featurise(conds, warn_unverified=False)
-        fici = self.predict_fici(
-            np.full(len(feats), pep_conc_M),
-            feats["acid_undissoc_M"].to_numpy(),
-            feats["acid_free_anion_M"].to_numpy(),
-            feats["acid_undissoc_frac"].to_numpy(),
-            feats["pep_charge"].to_numpy(),
-            feats["acid_total_M"].to_numpy(),
+        anion_frac = (feats["acid_free_anion_M"].to_numpy()
+                      / np.clip(feats["acid_total_M"].to_numpy(), 1e-30, None))
+        undissoc_frac = feats["acid_undissoc_frac"].to_numpy()
+        charge = feats["pep_charge"].to_numpy()
+
+        gamma = self.interaction_gamma(undissoc_frac, anion_frac, charge)
+        fici = self.fici_from_gamma(gamma)
+        margin = self.inhibition_margin(
+            np.full(len(feats), pep_conc_M), feats["acid_total_M"].to_numpy(),
+            undissoc_frac, anion_frac, charge,
         )
         return pd.DataFrame({
             "pH": list(ph_grid),
             "fici": fici,
             "interpretation": classify_fici(fici),
-            "pep_charge": feats["pep_charge"].to_numpy(),
+            "gamma": gamma,
+            "inhibits": margin >= 1.0,
+            "pep_charge": charge,
+            "acid_undissoc_frac": undissoc_frac,
             "acid_undissoc_M": feats["acid_undissoc_M"].to_numpy(),
-            "acid_free_anion_M": feats["acid_free_anion_M"].to_numpy(),
+            "acid_free_anion_frac": anion_frac,
         })
 
     def optimal_pH(

@@ -163,13 +163,14 @@ def experiment_3_mechanistic() -> dict:
     X["pep_conc_M"] = pep_conc
 
     true = MechanisticParams(log10_mic_p_ref=-5.0, alpha=0.25,
-                             log10_mic_ha=-2.30, gamma_syn=1.8,
-                             gamma_ant=0.6, z_ref=3.0)
+                             log10_mic_ha=-2.30, gamma_syn=15.0,
+                             gamma_ant=0.5, z_ref=3.0)
     gen = MechanisticInteractionModel(params=true)
+    anion_frac = (X["acid_free_anion_M"].to_numpy()
+                  / np.clip(X["acid_total_M"].to_numpy(), 1e-30, None))
     y = np.exp(gen.predict_log_fici(
-        X["pep_conc_M"].to_numpy(), X["acid_undissoc_M"].to_numpy(),
-        X["acid_free_anion_M"].to_numpy(), X["acid_undissoc_frac"].to_numpy(),
-        X["pep_charge"].to_numpy(), X["acid_total_M"].to_numpy(),
+        X["acid_undissoc_frac"].to_numpy(), anion_frac,
+        X["pep_charge"].to_numpy(),
     ) + rng.normal(0, 0.08, len(X)))
 
     res_corr = MechanisticInteractionModel().fit(X, y)
@@ -180,8 +181,7 @@ def experiment_3_mechanistic() -> dict:
     res_naive = MechanisticInteractionModel().fit(Xn, y)
 
     params = {}
-    for k in ("log10_mic_p_ref", "alpha", "log10_mic_ha",
-              "gamma_syn", "gamma_ant"):
+    for k in ("gamma_syn", "gamma_ant"):
         params[k] = {
             "true": getattr(true, k),
             "corrected": getattr(res_corr.params, k),
@@ -189,6 +189,8 @@ def experiment_3_mechanistic() -> dict:
             "naive_abs_error": abs(getattr(res_naive.params, k) - getattr(true, k)),
         }
 
+    # On the isobole the MICs cancel out of FICI, so the quantity that carries
+    # the bias is the interaction strength itself.
     mic_true = 10 ** true.log10_mic_ha * 1000
     mic_corr = 10 ** res_corr.params.log10_mic_ha * 1000
     mic_naive = 10 ** res_naive.params.log10_mic_ha * 1000
