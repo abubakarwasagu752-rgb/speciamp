@@ -248,38 +248,49 @@ def main() -> int:
 
     rows = [evaluate(prod, T, k, p) for prod in PRODUCTS]
 
+    # A growth rate near zero gives a time-to-threshold of years and a
+    # relative error that looks enormous while meaning nothing: the product is
+    # stable under both calculations. This cutoff governs BOTH the table and
+    # the summary -- an earlier version applied it only to the summary, so the
+    # table announced "PREDICTS SAFE" for a product the summary then called
+    # stable under both calculations.
+    LIMIT = args.max_shelf_life_days
+
+    def _grows(r, key):
+        return np.isfinite(r[key]) and r[key] <= LIMIT
+
     log.info("  %-28s %7s %8s %9s %9s %8s", "product", "[HA]+%",
              "mu ratio", "days corr", "days naive", "extra")
     log.info("  " + "-" * 74)
     for r in rows:
-        dc = f"{r['days_corrected']:.1f}" if np.isfinite(r["days_corrected"]) else "no growth"
-        dn = f"{r['days_naive']:.1f}" if np.isfinite(r["days_naive"]) else "no growth"
-        if np.isfinite(r["days_corrected"]) and np.isfinite(r["days_naive"]):
+        gc, gn = _grows(r, "days_corrected"), _grows(r, "days_naive")
+        dc = f"{r['days_corrected']:.1f}" if gc else "stable"
+        dn = f"{r['days_naive']:.1f}" if gn else "stable"
+        if gc and gn:
             extra = f"{r['days_overestimated']:+.1f} d"
-        elif np.isfinite(r["days_corrected"]):
-            extra = "PREDICTS SAFE"
+        elif gc:
+            # Corrected predicts spoilage inside the window, naive does not.
+            extra = "FLIPS"
         else:
+            # Stable either way: no meaningful relative error to report.
             extra = "-"
-        ratio = (r["mu_naive_per_h"] / r["mu_corrected_per_h"]
-                 if r["mu_corrected_per_h"] > 0 else float("nan"))
-        log.info("  %-28s %+6.1f%% %8.3f %9s %9s %8s",
+        if r["mu_corrected_per_h"] > 0:
+            ratio = f"{r['mu_naive_per_h'] / r['mu_corrected_per_h']:.3f}"
+        else:
+            ratio = "-"
+        log.info("  %-28s %+6.1f%% %8s %9s %9s %8s",
                  r["product"][:28], r["overestimate_pct"], ratio, dc, dn, extra)
+    log.info("")
+    log.info("  \"stable\" = does not reach the threshold within %.0f days.", LIMIT)
+    log.info("  \"FLIPS\" = corrected predicts spoilage in the window, naive does not.")
 
     # --- the headline ----------------------------------------------------
-    # A growth rate near zero gives a time-to-threshold of years and a
-    # relative error that looks enormous while meaning nothing: the product is
-    # stable under both calculations. Only products that actually grow within
-    # a realistic shelf life can carry the headline.
-    LIMIT = args.max_shelf_life_days
-    growing = [r for r in rows
-               if np.isfinite(r["days_corrected"]) and r["days_corrected"] <= LIMIT]
-    # A genuine category error needs the corrected model to predict growth
-    # WITHIN that window while the naive one does not.
-    flipped = [r for r in rows
-               if np.isfinite(r["days_corrected"]) and r["days_corrected"] <= LIMIT
-               and (not np.isfinite(r["days_naive"]) or r["days_naive"] > LIMIT)]
-    stable = [r for r in rows
-              if not np.isfinite(r["days_corrected"]) or r["days_corrected"] > LIMIT]
+    # Only products that actually spoil within a realistic shelf life can
+    # carry the headline; a genuine category error needs the corrected model
+    # to predict spoilage inside the window while the naive one does not.
+    growing = [r for r in rows if _grows(r, "days_corrected")]
+    flipped = [r for r in growing if not _grows(r, "days_naive")]
+    stable = [r for r in rows if not _grows(r, "days_corrected")]
     worst = max(growing, key=lambda r: r["pct_overestimated"], default=None)
 
     log.info("")
