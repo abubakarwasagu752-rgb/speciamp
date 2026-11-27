@@ -76,18 +76,87 @@ from scipy.optimize import least_squares
 
 logger = logging.getLogger(__name__)
 
-# FICI interpretation thresholds, following the convention used throughout the
-# bacteriocin literature (e.g. FICI <= 0.5 synergy).
+# FICI interpretation thresholds.
+#
+# Two conventions are in use and they disagree, so both are provided rather
+# than silently picking one. The previous version of this block used the
+# clinical antagonism threshold of 4.0 while its comment claimed to follow the
+# bacteriocin literature, which is the stricter convention.
+#
+#   "food"     -- bacteriocin and food-microbiology usage. Resolves the band
+#                 between synergy and indifference, which matters when the
+#                 question is whether an acid genuinely assists a peptide or
+#                 merely fails to interfere.
+#   "clinical" -- Odds (2003) and most clinical antimicrobial work. Collapses
+#                 everything from 0.5 to 4.0 into a single indifferent band.
+#
+# Food is the default because this project is about food matrices, and a
+# food-microbiology reader would otherwise find antagonism reported on a
+# threshold twice as permissive as their field's.
+FICI_CONVENTIONS: dict[str, tuple[tuple[float, str], ...]] = {
+    # (upper bound inclusive, label), ascending; the last entry catches the rest
+    "food": ((0.5, "synergy"), (0.75, "partial synergy"),
+             (1.0, "additive"), (2.0, "indifference"), (np.inf, "antagonism")),
+    "clinical": ((0.5, "synergy"), (4.0, "indifference"),
+                 (np.inf, "antagonism")),
+}
+DEFAULT_FICI_CONVENTION = "food"
+
+# Backwards-compatible aliases. These name the synergy and antagonism edges of
+# the DEFAULT convention, so FICI_ANTAGONISM is now 2.0 rather than 4.0.
 FICI_SYNERGY = 0.5
-FICI_ANTAGONISM = 4.0
+FICI_ANTAGONISM = 2.0
+
+# The reachable range of FICI under this project's isobole.
+#
+#   FICI = 2 (sqrt(1 + gamma) - 1) / gamma,  gamma > -1
+#
+# is strictly decreasing in gamma, tends to 1 as gamma -> 0, and tends to 2 as
+# gamma -> -1 from above. So FICI lies in the OPEN interval (0, 2): the value 2
+# is a supremum that is never attained, and the solver's clip at
+# gamma = -0.999999 puts the practical ceiling at about 1.998.
+#
+# Consequently ANTAGONISM IS UNREACHABLE BY CONSTRUCTION under either
+# convention -- it needs FICI >= 2.0 (food) or > 4.0 (clinical), and neither is
+# attainable. The model can express sub-additivity, meaning a FICI between 1
+# and 2, but not antagonism as either convention defines it.
+#
+# This is a property of the equation, not an empirical result. Any report that
+# no antagonism was observed must say so, or it claims as a finding something
+# that was never possible to observe. tests/test_models.py pins this.
+FICI_SUPREMUM = 2.0
 
 
-def classify_fici(fici: float | np.ndarray) -> np.ndarray:
-    """Label FICI values as synergy / indifference / antagonism."""
+def classify_fici(
+    fici: float | np.ndarray,
+    convention: str = DEFAULT_FICI_CONVENTION,
+) -> np.ndarray:
+    """Label FICI values according to the chosen convention.
+
+    Parameters
+    ----------
+    fici
+        One or more fractional inhibitory concentration indices.
+    convention
+        ``"food"`` (default) or ``"clinical"``; see :data:`FICI_CONVENTIONS`.
+
+    Notes
+    -----
+    Labels above the sub-additive band cannot arise from this project's
+    isobole; see :data:`FICI_SUPREMUM`.
+    """
+    if convention not in FICI_CONVENTIONS:
+        raise ValueError(
+            f"unknown FICI convention {convention!r}; "
+            f"expected one of {sorted(FICI_CONVENTIONS)}"
+        )
     f = np.asarray(fici, dtype=float)
-    out = np.full(f.shape, "indifference", dtype=object)
-    out[f <= FICI_SYNERGY] = "synergy"
-    out[f > FICI_ANTAGONISM] = "antagonism"
+    bands = FICI_CONVENTIONS[convention]
+    out = np.full(f.shape, bands[-1][1], dtype=object)
+    # Assign from the top down so each point keeps its lowest matching band.
+    for upper, label in reversed(bands[:-1]):
+        out[f <= upper] = label
+    out[~np.isfinite(f)] = "undefined"
     return out
 
 

@@ -17,7 +17,7 @@ import pytest
 
 from speciamp.features import Condition, featurise
 from speciamp.models import (
-    FICI_ANTAGONISM,
+    FICI_SUPREMUM,
     FICI_SYNERGY,
     GroupedSplitter,
     MechanisticInteractionModel,
@@ -127,13 +127,20 @@ def test_organism_grouping_handles_missing():
     assert len(g) == 3
 
 
-def test_combined_groups_are_finer_than_either_alone():
-    seqs = ["AAAACCCC", "AAAACCCC", "WWWWYYYY", "WWWWYYYY"]
+def test_combined_groups_are_coarser_than_either_alone():
+    """Joint grouping must COARSEN, never refine.
+
+    This test previously asserted the opposite -- that combined grouping
+    produces at least as many groups as either alone. That is the signature of
+    the leak it was meant to guard against: refining means the same peptide can
+    end up in two groups and therefore on both sides of a split.
+    """
+    seqs = ["AAAACCCCGGGG", "AAAACCCCGGGG", "WWWWYYYYFFFF", "WWWWYYYYFFFF"]
     species = ["Listeria monocytogenes", "Escherichia coli"] * 2
     pep = len(set(peptide_cluster_groups(seqs)))
     org = len(set(organism_groups(species)))
     both = len(set(combined_groups(seqs, species)))
-    assert both >= max(pep, org)
+    assert both <= min(pep, org)
 
 
 # ---------------------------------------------------------------------------
@@ -221,11 +228,64 @@ def test_leakage_report_clean_split():
 # FICI conventions
 # ---------------------------------------------------------------------------
 
-def test_fici_classification_thresholds():
-    got = classify_fici(np.array([0.1, FICI_SYNERGY, 1.0, 2.0,
-                                  FICI_ANTAGONISM, 8.0]))
+def test_fici_classification_food_convention():
+    """Default convention resolves the partial-synergy and additive bands."""
+    got = classify_fici(np.array([0.1, 0.5, 0.6, 0.75, 0.9, 1.0, 1.5, 2.0, 8.0]))
+    assert list(got) == ["synergy", "synergy", "partial synergy",
+                         "partial synergy", "additive", "additive",
+                         "indifference", "indifference", "antagonism"]
+
+
+def test_fici_classification_clinical_convention():
+    """Odds (2003): everything from 0.5 to 4.0 is one indifferent band."""
+    got = classify_fici(np.array([0.1, 0.5, 0.75, 2.0, 4.0, 8.0]),
+                        convention="clinical")
     assert list(got) == ["synergy", "synergy", "indifference",
                          "indifference", "indifference", "antagonism"]
+
+
+def test_fici_conventions_disagree_where_it_matters():
+    """The two conventions must not be silently interchangeable.
+
+    A FICI of 0.7 is partial synergy to a food microbiologist and plain
+    indifference clinically. The earlier code used the clinical antagonism
+    threshold while its comment claimed the bacteriocin convention.
+    """
+    f = np.array([0.7, 3.0])
+    assert list(classify_fici(f)) == ["partial synergy", "antagonism"]
+    assert list(classify_fici(f, convention="clinical")) == [
+        "indifference", "indifference"]
+
+
+def test_unknown_convention_rejected():
+    with pytest.raises(ValueError, match="unknown FICI convention"):
+        classify_fici(np.array([1.0]), convention="made_up")
+
+
+def test_antagonism_is_unreachable_by_construction():
+    """The isobole cannot produce antagonism, under either convention.
+
+    FICI = 2(sqrt(1+gamma)-1)/gamma is strictly decreasing and tends to 2 as
+    gamma -> -1 from above, so FICI lies in the open interval (0, 2). Both
+    conventions put antagonism at or above 2.0. "No antagonism observed" is
+    therefore a property of the equation and must never be reported as an
+    empirical finding, which is what this test exists to prevent.
+    """
+    model = MechanisticInteractionModel()
+    gammas = np.concatenate([
+        np.linspace(-0.999999, -0.9, 400),
+        np.linspace(-0.9, 0.0, 200),
+        np.array([0.0, 1.0, 15.0, 200.0, 1e6]),
+    ])
+    fici = model.fici_from_gamma(gammas)
+    assert np.all(fici > 0.0)
+    assert np.all(fici < FICI_SUPREMUM), "FICI must stay strictly below 2"
+    labels = set(classify_fici(fici))
+    assert "antagonism" not in labels
+    assert set(classify_fici(fici, convention="clinical")) <= {
+        "synergy", "indifference"}
+    # The ceiling really is approached, so the bound is tight rather than loose.
+    assert fici.max() > 1.99
 
 
 # ---------------------------------------------------------------------------
@@ -665,3 +725,88 @@ def test_fit_result_names_exactly_what_it_optimised():
     assert set(res.standard_errors()) <= set(res.free_names)
     assert "log10_mic_ha" not in res.free_names
     assert "alpha" not in res.free_names
+
+
+# ---------------------------------------------------------------------------
+# combined_groups must not leak
+# ---------------------------------------------------------------------------
+
+def test_combined_grouping_never_splits_a_peptide_across_groups():
+    """The bug this replaces: grouping by the (peptide, organism) PAIR put the
+    same peptide in two groups, so a fold boundary could fall between them and
+    place an identical sequence in both train and test.
+
+    On the real dataset it showed as max_train_test_identity = 1.0, and R2 rose
+    from 0.16 to 0.42 when the supposedly stricter grouping was chosen. A
+    stricter split cannot improve a score; that rise was the leak.
+    """
+    seqs = ["AAAACCCCGGGG", "AAAACCCCGGGG", "WWWWYYYYFFFF", "WWWWYYYYFFFF"]
+    species = ["Listeria monocytogenes", "Escherichia coli"] * 2
+    groups = combined_groups(seqs, species)
+
+    # Every identical sequence must share one group
+    for seq in set(seqs):
+        idx = [i for i, s in enumerate(seqs) if s == seq]
+        assert len({groups[i] for i in idx}) == 1, (
+            f"sequence {seq[:8]} split across groups {sorted({groups[i] for i in idx})}"
+        )
+
+
+def test_combined_grouping_never_splits_an_organism_across_groups():
+    seqs = ["AAAACCCCGGGG", "AAAACCCCGGGG", "WWWWYYYYFFFF", "WWWWYYYYFFFF"]
+    species = ["Listeria monocytogenes", "Escherichia coli"] * 2
+    groups = combined_groups(seqs, species)
+    for sp in set(species):
+        idx = [i for i, s in enumerate(species) if s == sp]
+        assert len({groups[i] for i in idx}) == 1
+
+
+def test_combined_grouping_collapses_when_the_design_is_fully_crossed():
+    """A fully crossed design cannot support joint generalisation, and the
+    grouping should say so by returning a single component rather than
+    inventing separable groups."""
+    seqs = ["AAAACCCCGGGG", "AAAACCCCGGGG", "WWWWYYYYFFFF", "WWWWYYYYFFFF"]
+    species = ["Listeria monocytogenes", "Escherichia coli"] * 2
+    assert len(set(combined_groups(seqs, species))) == 1
+
+
+def test_combined_grouping_separates_a_block_design():
+    """When peptides and organisms are blocked, components are separable."""
+    seqs = ["AAAACCCCGGGG", "AAAACCCCGGGG", "WWWWYYYYFFFF", "WWWWYYYYFFFF"]
+    species = ["Listeria monocytogenes", "Listeria monocytogenes",
+               "Escherichia coli", "Escherichia coli"]
+    assert len(set(combined_groups(seqs, species))) == 2
+
+
+def test_combined_grouping_is_no_finer_than_peptide_grouping():
+    """Joint grouping must be a COARSENING of peptide grouping. The old
+    pair-based version was finer, which is what let it leak."""
+    rng = np.random.default_rng(0)
+    base = ["AAAACCCCGGGG", "WWWWYYYYFFFF", "MMMMKKKKLLLL", "TTTTSSSSNNNN"]
+    seqs = [base[i] for i in rng.integers(0, 4, 40)]
+    species = [f"Organism {i}" for i in rng.integers(0, 5, 40)]
+
+    pep = peptide_cluster_groups(seqs)
+    comb = combined_groups(seqs, species)
+    assert len(set(comb)) <= len(set(pep))
+    # and every peptide group sits inside exactly one combined group
+    for g in set(pep):
+        idx = [i for i, v in enumerate(pep) if v == g]
+        assert len({comb[i] for i in idx}) == 1
+
+
+def test_leakage_report_confirms_the_combined_split_is_clean():
+    """End to end: build a separable design, split it, and verify no test
+    sequence matches a training sequence."""
+    seqs = (["AAAACCCCGGGG"] * 6 + ["WWWWYYYYFFFF"] * 6
+            + ["MMMMKKKKLLLL"] * 6 + ["TTTTSSSSNNNN"] * 6)
+    species = (["Listeria monocytogenes"] * 6 + ["Escherichia coli"] * 6
+               + ["Bacillus cereus"] * 6 + ["Salmonella enterica"] * 6)
+    groups = combined_groups(seqs, species)
+    assert len(set(groups)) >= 4
+
+    for train, test in GroupedSplitter(n_splits=4, seed=0).split(groups):
+        rep = leakage_report(seqs, train, test, threshold=0.8)
+        assert rep["n_above_threshold"] == 0, (
+            f"leak: max identity {rep['max_identity']:.2f}"
+        )

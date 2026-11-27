@@ -54,6 +54,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from speciamp.models import (  # noqa: E402
+    FICI_SUPREMUM,
     FICI_SYNERGY,
     MechanisticInteractionModel,
     MechanisticParams,
@@ -241,6 +242,19 @@ def main() -> int:
     print("\n" + show[["pH", "fici", "interpretation", "pep_charge",
                        "undissoc_mM"]].to_string(
         index=False, float_format=lambda v: f"{v:.4g}"))
+
+    # Labels follow the food/bacteriocin convention. State the structural limit
+    # here, where the labels are read, so that an absence of antagonism is not
+    # mistaken for a result: the isobole confines FICI to (0, 2) and both
+    # conventions place antagonism at or above 2.0.
+    print(f"\n  Bands: food/bacteriocin convention (synergy <= {FICI_SYNERGY},"
+          " partial synergy <= 0.75, additive <= 1.0,")
+    print(f"  indifference < {FICI_SUPREMUM:.1f}). Antagonism cannot appear in"
+          " this column: FICI = 2(sqrt(1+g)-1)/g")
+    print("  lies in the open interval (0, 2) for all g > -1, so the label is"
+          " unreachable by construction.")
+    print("  Report its absence as a property of the model, never as an"
+          " observation.")
 
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
