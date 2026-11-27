@@ -70,42 +70,8 @@ MASS_UNITS = {
 NISIN_IU_PER_MG = 40_000.0
 
 
-def _name(value: object) -> str:
-    """Read a DBAASP controlled-vocabulary value.
-
-    These fields used to be plain strings and are now {"name": ..., "description": ...}
-    objects. The list endpoint still returns strings for several of them, and cached
-    payloads from before the change do too, so both shapes have to work. Returns "" for
-    None so that callers' existing falsy checks behave exactly as they did.
-    """
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict):
-        for key in ("name", "value", "description"):
-            v = value.get(key)
-            if isinstance(v, str) and v.strip():
-                return v
-        return ""
-    return str(value)
-
-
-def _name_and_description(value: object) -> str:
-    """Both halves of a vocabulary entry, joined, for substring matching.
-
-    A medium arrives as {"name": "TSB", "description": "Tryptone Soya Broth"}. Matching
-    on the abbreviation alone would miss a lookup table keyed on the full name, and
-    matching on the full name alone would miss one keyed on the abbreviation.
-    """
-    if isinstance(value, dict):
-        parts = [value.get("name"), value.get("description")]
-        return " ".join(p for p in parts if isinstance(p, str) and p.strip())
-    return _name(value)
-
-
-def normalise_unit(unit: object) -> str:
-    return _name(unit).strip().lower().replace(" ", "")
+def normalise_unit(unit: str | None) -> str:
+    return (unit or "").strip().lower().replace(" ", "")
 
 
 def to_molar(value: float, unit: str, mw: float | None) -> float | None:
@@ -116,15 +82,6 @@ def to_molar(value: float, unit: str, mw: float | None) -> float | None:
     coefficient.
     """
     u = normalise_unit(unit)
-    if u not in MOLAR_UNITS and u not in MASS_UNITS:
-        # DBAASP writes micro as U+00B5 in some records and U+03BC in others,
-        # and the tables spell it both ways plus ASCII "u". Try each.
-        for _cand in (u.replace("\u03bc", "\u00b5"),
-                      u.replace("\u00b5", "\u03bc"),
-                      u.replace("\u00b5", "u").replace("\u03bc", "u")):
-            if _cand in MOLAR_UNITS or _cand in MASS_UNITS:
-                u = _cand
-                break
     if u in MOLAR_UNITS:
         return value * MOLAR_UNITS[u]
     if u in MASS_UNITS:
@@ -210,11 +167,11 @@ def parse_ph(text: str | None) -> tuple[float | None, bool]:
     return None, False
 
 
-def infer_ph_from_medium(medium: object) -> float | None:
+def infer_ph_from_medium(medium: str | None) -> float | None:
     """Nominal pH of a named standard medium, or None if unrecognised."""
-    m = _name_and_description(medium).lower()
-    if not m:
+    if not medium:
         return None
+    m = medium.lower()
     for key, ph in MEDIUM_NOMINAL_PH.items():
         if key in m:
             return ph
@@ -281,8 +238,8 @@ FUNGAL_HINTS = ("candida", "saccharomyces", "aspergillus", "penicillium",
                 "zygosaccharomyces", "rhodotorula", "fusarium", "botrytis")
 
 
-def classify_target(species: object) -> str:
-    s = _name(species).lower()
+def classify_target(species: str | None) -> str:
+    s = (species or "").lower()
     if any(h in s for h in GRAM_POSITIVE_HINTS):
         return "gram_positive"
     if any(h in s for h in GRAM_NEGATIVE_HINTS):
@@ -467,27 +424,22 @@ def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
         if value is None:
             continue
 
-        medium_raw = _first(act, "medium", "mediumName", "experimentalCondition")
-        # Keep the object for pH inference (it matches on name AND description),
-        # but never let its repr reach the free-text notes that parse_ph and
-        # parse_salt search: "{'name': ...}" is not something to run regexes over.
-        medium_text = _name_and_description(medium_raw)
-        medium = _name(medium_raw) or None
+        medium = _first(act, "medium", "mediumName", "experimentalCondition")
         notes = " ".join(
             str(x) for x in [
-                medium_text,
-                _name(_first(act, "note", "notes", "comment", default="")),
-                _name(_first(act, "experimentalCondition", default="")),
+                medium,
+                _first(act, "note", "notes", "comment", default=""),
+                _first(act, "experimentalCondition", default=""),
             ] if x
         )
         ph, is_range = parse_ph(notes)
         if ph is not None:
             ph_source = "range_midpoint" if is_range else "explicit"
         else:
-            inferred = infer_ph_from_medium(medium_raw)
+            inferred = infer_ph_from_medium(medium)
             ph, ph_source = (inferred, "medium_inferred") if inferred else (None, "none")
 
-        species = _name(_first(act, "targetSpecies", "species", "targetName", default=""))
+        species = str(_first(act, "targetSpecies", "species", "targetName", default=""))
         out.append(ActivityRecord(
             peptide_id=pid,
             peptide_name=name,
@@ -495,10 +447,9 @@ def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
             target_species=species,
             target_group=classify_target(species),
             value=value,
-            unit=_name(_first(act, "unit", "concentrationUnit", default="")),
-            measure=_name(_first(act, "activityMeasureValue",
-                                 "activityMeasureGroup", "activityMeasure",
-                                 "measure", default="MIC")) or "MIC",
+            unit=str(_first(act, "unit", "concentrationUnit", default="")),
+            measure=str(_first(act, "activityMeasureGroup", "activityMeasure",
+                               "measure", default="MIC")),
             medium=medium,
             ph=ph,
             ph_source=ph_source,
@@ -560,6 +511,12 @@ class CoverageReport:
     n_peptides_with_multiple_ph: int
     ph_iqr: tuple[float, float] | None
     verdict: str
+    # Counted with medium-inferred pH included. Reported alongside the
+    # explicit-only figures above because the gap between the two is itself
+    # the finding: it measures how much apparent pH coverage is an artefact of
+    # attaching a nominal pH to a medium name.
+    n_peptides_with_multiple_ph_incl_inferred: int = 0
+    ph_iqr_incl_inferred: tuple[float, float] | None = None
 
     def summary(self) -> str:
         lines = [
@@ -572,7 +529,10 @@ class CoverageReport:
             f"pH inferred from medium     {self.n_with_inferred_ph}",
             f"no pH information           {self.n_without_any_ph}",
             f"NaCl stated                 {self.n_with_salt}",
-            f"peptides measured at >1 pH  {self.n_peptides_with_multiple_ph}",
+            f"peptides measured at >1 pH  {self.n_peptides_with_multiple_ph}"
+            "   (explicit pH only)",
+            f"  same, counting inferred    {self.n_peptides_with_multiple_ph_incl_inferred}"
+            "   (medium-inferred pH is not a measurement)",
         ]
         if self.ph_iqr:
             lines.append(f"pH interquartile range      "
@@ -599,17 +559,38 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
     inferred = [r for r in recs if r.ph_source == "medium_inferred"]
     none_ph = [r for r in recs if r.ph_source == "none"]
 
-    by_pep: dict[str, set[float]] = {}
-    for r in recs:
-        if r.ph is not None:
-            by_pep.setdefault(r.sequence or r.peptide_id, set()).add(round(r.ph, 1))
-    multi = sum(1 for v in by_pep.values() if len(v) > 1)
+    # Within-peptide pH variation must be counted from EXPLICIT pH only.
+    #
+    # A medium-inferred pH is one nominal number attached to a medium name, so
+    # a peptide tested in two different media appears to vary in pH when in
+    # fact nobody measured it. Counting those inflates both the number of
+    # multi-pH peptides and the interquartile spread, and the verdict
+    # thresholds below then fire on the inflated values -- which is how this
+    # corpus could look usable when it is not. The earlier version of this
+    # function did exactly that, and a standalone reaudit script existed to
+    # work around it; that logic now lives here.
+    def _multi(rows: list[ActivityRecord]) -> int:
+        seen: dict[str, set[float]] = {}
+        for r in rows:
+            if r.ph is not None:
+                seen.setdefault(r.sequence or r.peptide_id, set()).add(round(r.ph, 1))
+        return sum(1 for v in seen.values() if len(v) > 1)
 
-    ph_values = sorted(r.ph for r in recs if r.ph is not None)
-    iqr = None
-    if len(ph_values) >= 4:
-        q = statistics.quantiles(ph_values, n=4)
-        iqr = (q[0], q[2])
+    multi = _multi(explicit)
+    multi_incl_inferred = _multi(recs)
+
+    # Likewise the spread: explicit values only drive the verdict.
+    ph_values = sorted(r.ph for r in explicit if r.ph is not None)
+    ph_values_incl_inferred = sorted(r.ph for r in recs if r.ph is not None)
+
+    def _iqr(vals: list[float]) -> tuple[float, float] | None:
+        if len(vals) < 4:
+            return None
+        q = statistics.quantiles(vals, n=4)
+        return (q[0], q[2])
+
+    iqr = _iqr(ph_values)
+    iqr_incl_inferred = _iqr(ph_values_incl_inferred)
 
     def _counts(attr: str) -> dict[str, int]:
         c: dict[str, int] = {}
@@ -665,4 +646,6 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
         n_peptides_with_multiple_ph=multi,
         ph_iqr=iqr,
         verdict=verdict,
+        n_peptides_with_multiple_ph_incl_inferred=multi_incl_inferred,
+        ph_iqr_incl_inferred=iqr_incl_inferred,
     )
