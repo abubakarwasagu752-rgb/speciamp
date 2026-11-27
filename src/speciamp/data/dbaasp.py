@@ -450,6 +450,29 @@ def _first(d: dict[str, Any], *keys: str, default: Any = None) -> Any:
     return default
 
 
+def activity_medium(act: dict[str, Any]) -> str | None:
+    """The medium of one activity record, flattened to text."""
+    return coerce_text(
+        _first(act, "medium", "mediumName", "experimentalCondition")) or None
+
+
+def activity_notes(act: dict[str, Any]) -> str:
+    """The free text of one activity record that a pH may be stated in.
+
+    Exposed rather than inlined because the pH provenance audit has to show
+    the EXACT text that parse_ph matched against. Rebuilding that string
+    separately would let the two drift, and then the audit would be checking
+    something other than what the parser saw.
+    """
+    return " ".join(
+        x for x in [
+            activity_medium(act) or "",
+            coerce_text(_first(act, "note", "notes", "comment", default="")),
+            coerce_text(_first(act, "experimentalCondition", default="")),
+        ] if x
+    )
+
+
 def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
     """Flatten one DBAASP peptide record into per-measurement rows."""
     pid = str(_first(peptide, "id", "peptideId", "dbaaspId", default=""))
@@ -473,16 +496,9 @@ def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
 
         # Flatten rather than str(): see coerce_text. A dict arriving here
         # used to crash infer_ph_from_medium outright and, before that,
-        # pollute `notes` with a Python repr that the pH parser then scanned.
-        medium = coerce_text(
-            _first(act, "medium", "mediumName", "experimentalCondition")) or None
-        notes = " ".join(
-            x for x in [
-                medium or "",
-                coerce_text(_first(act, "note", "notes", "comment", default="")),
-                coerce_text(_first(act, "experimentalCondition", default="")),
-            ] if x
-        )
+        # pollute the notes with a Python repr that the pH parser then scanned.
+        medium = activity_medium(act)
+        notes = activity_notes(act)
         ph, is_range = parse_ph(notes)
         if ph is not None:
             ph_source = "range_midpoint" if is_range else "explicit"
@@ -568,6 +584,13 @@ class CoverageReport:
     # attaching a nominal pH to a medium name.
     n_peptides_with_multiple_ph_incl_inferred: int = 0
     ph_iqr_incl_inferred: tuple[float, float] | None = None
+    #: Strictest tier: pH stated as a discrete value actually tested, with
+    #: tolerance-range midpoints excluded. This is what the verdict uses.
+    n_peptides_with_multiple_ph_discrete: int = 0
+    n_records_discrete_ph: int = 0
+    n_records_range_ph: int = 0
+    ph_iqr_discrete: tuple[float, float] | None = None
+    ph_iqr_incl_range: tuple[float, float] | None = None
 
     def summary(self) -> str:
         lines = [
@@ -577,13 +600,17 @@ class CoverageReport:
             f"unique peptides             {self.n_peptides}",
             f"explicit pH stated          {self.n_with_explicit_ph} "
             f"({100 * self.n_with_explicit_ph / max(self.n_records, 1):.1f}%)",
+            f"  of which discrete         {self.n_records_discrete_ph}"
+            "   (a pH actually tested)",
+            f"  of which range midpoints  {self.n_records_range_ph}"
+            "   (a tolerance range, not a measurement)",
             f"pH inferred from medium     {self.n_with_inferred_ph}",
             f"no pH information           {self.n_without_any_ph}",
             f"NaCl stated                 {self.n_with_salt}",
-            f"peptides measured at >1 pH  {self.n_peptides_with_multiple_ph}"
-            "   (explicit pH only)",
-            f"  same, counting inferred    {self.n_peptides_with_multiple_ph_incl_inferred}"
-            "   (medium-inferred pH is not a measurement)",
+            f"peptides measured at >1 pH  {self.n_peptides_with_multiple_ph_discrete}"
+            "   (discrete pH only; drives the verdict)",
+            f"  same, counting ranges     {self.n_peptides_with_multiple_ph}",
+            f"  same, counting inferred   {self.n_peptides_with_multiple_ph_incl_inferred}",
         ]
         if self.ph_iqr:
             lines.append(f"pH interquartile range      "
@@ -627,11 +654,25 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
                 seen.setdefault(r.sequence or r.peptide_id, set()).add(round(r.ph, 1))
         return sum(1 for v in seen.values() if len(v) > 1)
 
+    # THREE tiers, because "explicit" conflates two different statements.
+    #
+    #   discrete   "MHB also at pH 6 and pH 8"   a condition actually tested
+    #   range      "YPG within pH 5-8"           a tolerance range; the
+    #                                            midpoint is nobody's
+    #                                            measurement
+    #
+    # A peptide carrying several range descriptors with different midpoints
+    # looks like it varies in pH while nothing was ever measured at more than
+    # one. Only the discrete tier can support a claim that the corpus has a
+    # pH axis, so that is what the verdict uses.
+    discrete = [r for r in recs if r.ph_source == "explicit"]
+    multi_discrete = _multi(discrete)
     multi = _multi(explicit)
     multi_incl_inferred = _multi(recs)
 
     # Likewise the spread: explicit values only drive the verdict.
-    ph_values = sorted(r.ph for r in explicit if r.ph is not None)
+    ph_values = sorted(r.ph for r in discrete if r.ph is not None)
+    ph_values_incl_range = sorted(r.ph for r in explicit if r.ph is not None)
     ph_values_incl_inferred = sorted(r.ph for r in recs if r.ph is not None)
 
     def _iqr(vals: list[float]) -> tuple[float, float] | None:
@@ -641,6 +682,7 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
         return (q[0], q[2])
 
     iqr = _iqr(ph_values)
+    iqr_incl_range = _iqr(ph_values_incl_range)
     iqr_incl_inferred = _iqr(ph_values_incl_inferred)
 
     def _counts(attr: str) -> dict[str, int]:
@@ -654,16 +696,18 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
 
     if n == 0:
         verdict = "No records retrieved. Check the API query before proceeding."
-    elif multi >= 30 and spread >= 0.8:
+    elif multi_discrete >= 30 and spread >= 0.8:
         verdict = (
-            f"USABLE. {multi} peptides have measurements at more than one pH and the "
+            f"USABLE. {multi_discrete} peptides have measurements at more than one "
+            f"DISCRETE stated pH ({multi} if tolerance-range midpoints are counted too) and the "
             f"interquartile pH spread is {spread:.2f} units. A supervised model can "
             "learn genuine pH dependence from this corpus. Proceed with the hybrid "
             "speciation+ML design as planned, using peptide-level grouped splits."
         )
-    elif multi >= 10 or spread >= 0.5:
+    elif multi_discrete >= 10 or spread >= 0.5:
         verdict = (
-            f"MARGINAL. Only {multi} peptides vary in pH and the interquartile spread "
+            f"MARGINAL. Only {multi_discrete} peptides vary in discrete stated pH "
+            f"({multi} counting tolerance-range midpoints) and the interquartile spread "
             f"is {spread:.2f} units. There is some signal but not enough to fit pH "
             "dependence freely. Recommended: constrain the pH response to the "
             "mechanistic speciation/charge terms (physics-informed, few free "
@@ -672,7 +716,8 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
         )
     else:
         verdict = (
-            f"INSUFFICIENT. Only {multi} peptides have more than one pH and the "
+            f"INSUFFICIENT. Only {multi_discrete} peptides have more than one discrete "
+            f"stated pH ({multi} counting tolerance-range midpoints) and the "
             f"interquartile spread is {spread:.2f} units, i.e. essentially all data "
             "sit at standard broth pH. A supervised model CANNOT learn pH dependence "
             "from this corpus; it would learn peptide identity and report a "
@@ -699,4 +744,9 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
         verdict=verdict,
         n_peptides_with_multiple_ph_incl_inferred=multi_incl_inferred,
         ph_iqr_incl_inferred=iqr_incl_inferred,
+        n_peptides_with_multiple_ph_discrete=multi_discrete,
+        n_records_discrete_ph=len(discrete),
+        n_records_range_ph=len(explicit) - len(discrete),
+        ph_iqr_discrete=iqr,
+        ph_iqr_incl_range=iqr_incl_range,
     )

@@ -154,3 +154,108 @@ def test_extract_activities_survives_object_fields():
     # The pH is stated in an object-valued note; flattening must expose it.
     assert recs[0].ph == 5.5
     assert recs[0].has_explicit_ph
+
+
+def test_known_false_positive_prep_buffer_ph_counts_as_explicit():
+    """KNOWN LIMITATION, pinned so it stays visible.
+
+    parse_ph matches "pH <number>" anywhere in free text with no notion of
+    context, so a purification buffer is indistinguishable from an assay
+    condition. The sentence below is adapted from Naimi 2022, where it
+    describes reuterin production and has nothing to do with the MIC assay.
+
+    This matters because the coverage audit's verdict is driven by the count
+    of peptides at more than one EXPLICIT pH. If notes of this kind are common
+    in DBAASP, that count is inflated and the verdict is an artefact of this
+    code rather than a property of the database.
+
+    scripts/audit_ph_provenance.py exists to measure how often this happens.
+    No context filter has been added yet: writing one before reading how these
+    notes are actually phrased would only swap an unverified number for
+    another unverified number. When the audit has been read, either this test
+    is replaced by one asserting the prep case is rejected, or the project
+    documents the false-positive rate it accepts.
+    """
+    recs = extract_activities({
+        "id": 99, "name": "prep", "sequence": "AAAA",
+        "targetActivities": [{
+            "concentration": "16",
+            "medium": {"id": 3, "name": "MHB"},
+            "note": {"text": "cells were washed twice with 0.1 M potassium "
+                             "phosphate buffer pH 7"},
+            "targetSpecies": "Staphylococcus aureus",
+        }],
+    })
+    assert len(recs) == 1
+    assert recs[0].ph == 7.0
+    assert recs[0].ph_source == "explicit", (
+        "currently counted as an explicit measurement though it describes "
+        "sample preparation; see scripts/audit_ph_provenance.py"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tolerance ranges are not measurements
+# ---------------------------------------------------------------------------
+
+def test_range_midpoints_do_not_create_a_ph_axis():
+    """A peptide with several tolerance ranges has not been measured at >1 pH.
+
+    DBAASP condition text comes in two forms that parse identically:
+
+        "MHB also at pH 6 and pH 8"   a condition actually tested
+        "YPG within pH 5-8"           a tolerance range
+
+    The midpoint of a tolerance range is nobody's measurement. A peptide
+    carrying several such ranges with different midpoints looks like it varies
+    in pH while nothing was ever measured at more than one, which would let a
+    corpus with no pH axis return USABLE.
+    """
+    recs = [_rec("AAA", 6.5, "range_midpoint"), _rec("AAA", 7.5, "range_midpoint")]
+    rep = audit_ph_coverage(recs)
+    assert rep.n_peptides_with_multiple_ph_discrete == 0
+    assert rep.n_peptides_with_multiple_ph == 1, "still reported, just not trusted"
+    assert rep.n_records_range_ph == 2
+    assert rep.n_records_discrete_ph == 0
+
+
+def test_discrete_values_do_create_a_ph_axis():
+    recs = [_rec("AAA", 6.0, "explicit"), _rec("AAA", 8.0, "explicit")]
+    rep = audit_ph_coverage(recs)
+    assert rep.n_peptides_with_multiple_ph_discrete == 1
+    assert rep.n_records_discrete_ph == 2
+
+
+def test_verdict_is_not_rescued_by_tolerance_ranges():
+    """Forty peptides with two tolerance ranges each must not read USABLE."""
+    recs = []
+    for i in range(40):
+        seq = f"PEP{i:03d}"
+        recs += [_rec(seq, 5.5, "range_midpoint"), _rec(seq, 7.5, "range_midpoint")]
+    rep = audit_ph_coverage(recs)
+    assert rep.n_peptides_with_multiple_ph == 40
+    assert rep.n_peptides_with_multiple_ph_discrete == 0
+    assert not rep.verdict.startswith("USABLE")
+
+
+def test_summary_breakdown_sits_under_the_line_it_describes():
+    """The discrete/range split belongs under explicit pH, not under NaCl.
+
+    It was printed directly below the NaCl line, where it read as a breakdown
+    of salt records. The two sub-counts sum to the explicit pH total, so the
+    report asserted something false about a different quantity, and the error
+    was invisible unless the reader happened to add the numbers up.
+    """
+    recs = [_rec("A", 7.0, "explicit"), _rec("B", 6.5, "range_midpoint"),
+            _rec("C", None, "none")]
+    lines = audit_ph_coverage(recs).summary().splitlines()
+    idx = {}
+    for i, line in enumerate(lines):
+        for key in ("explicit pH stated", "of which discrete",
+                    "of which range midpoints", "NaCl stated"):
+            if line.strip().startswith(key):
+                idx[key] = i
+    assert idx["explicit pH stated"] < idx["of which discrete"]
+    assert idx["of which range midpoints"] < idx["NaCl stated"]
+    rep = audit_ph_coverage(recs)
+    assert rep.n_records_discrete_ph + rep.n_records_range_ph == rep.n_with_explicit_ph
