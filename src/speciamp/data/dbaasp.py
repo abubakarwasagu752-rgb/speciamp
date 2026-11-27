@@ -167,11 +167,58 @@ def parse_ph(text: str | None) -> tuple[float | None, bool]:
     return None, False
 
 
-def infer_ph_from_medium(medium: str | None) -> float | None:
-    """Nominal pH of a named standard medium, or None if unrecognised."""
-    if not medium:
+#: Keys that carry a human-readable name when DBAASP returns an object in
+#: place of a string. Tried in order; if none is present, every scalar value
+#: in the object is used.
+_NAME_KEYS = ("name", "value", "label", "title", "text", "medium", "description")
+
+
+def coerce_text(value: Any) -> str:
+    """Flatten a DBAASP field to plain text, whatever shape it arrives in.
+
+    The API returns some fields sometimes as a string and sometimes as an
+    object, and the shape has changed over the life of this project: a cached
+    response that once held ``"medium": "MHB"`` can hold
+    ``"medium": {"id": 3, "name": "MHB"}``. Passing that dict on gave
+    ``AttributeError: 'dict' object has no attribute 'lower'`` and killed the
+    whole audit, and feeding it through ``str()`` was worse in a quieter way:
+    the Python repr went into the free-text notes, so the pH parser was
+    searching ``{'id': 3, 'name': 'MHB'}`` for a stated pH.
+
+    Lists and nested objects are flattened too, since a record may carry
+    several media or conditions.
+    """
+    if value is None or value == "" or value == [] or value == {}:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, dict):
+        for k in _NAME_KEYS:
+            if k in value:
+                text = coerce_text(value[k])
+                if text:
+                    return text
+        parts = [coerce_text(v) for v in value.values()]
+        return " ".join(p for p in parts if p)
+    if isinstance(value, (list, tuple, set)):
+        parts = [coerce_text(v) for v in value]
+        return " ".join(p for p in parts if p)
+    return str(value).strip()
+
+
+def infer_ph_from_medium(medium: Any) -> float | None:
+    """Nominal pH of a named standard medium, or None if unrecognised.
+
+    Accepts whatever the API supplies, not only a string; see
+    :func:`coerce_text`.
+    """
+    m = coerce_text(medium).lower()
+    if not m:
         return None
-    m = medium.lower()
     for key, ph in MEDIUM_NOMINAL_PH.items():
         if key in m:
             return ph
@@ -424,12 +471,16 @@ def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
         if value is None:
             continue
 
-        medium = _first(act, "medium", "mediumName", "experimentalCondition")
+        # Flatten rather than str(): see coerce_text. A dict arriving here
+        # used to crash infer_ph_from_medium outright and, before that,
+        # pollute `notes` with a Python repr that the pH parser then scanned.
+        medium = coerce_text(
+            _first(act, "medium", "mediumName", "experimentalCondition")) or None
         notes = " ".join(
-            str(x) for x in [
-                medium,
-                _first(act, "note", "notes", "comment", default=""),
-                _first(act, "experimentalCondition", default=""),
+            x for x in [
+                medium or "",
+                coerce_text(_first(act, "note", "notes", "comment", default="")),
+                coerce_text(_first(act, "experimentalCondition", default="")),
             ] if x
         )
         ph, is_range = parse_ph(notes)

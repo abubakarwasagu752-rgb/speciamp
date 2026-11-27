@@ -9,7 +9,13 @@ signal can be reported as usable. That is the bug these tests pin.
 
 from __future__ import annotations
 
-from speciamp.data.dbaasp import ActivityRecord, audit_ph_coverage
+from speciamp.data.dbaasp import (
+    ActivityRecord,
+    audit_ph_coverage,
+    coerce_text,
+    extract_activities,
+    infer_ph_from_medium,
+)
 
 
 def _rec(seq: str, ph: float | None, source: str, value: float = 8.0):
@@ -76,3 +82,75 @@ def test_empty_corpus_is_handled():
     rep = audit_ph_coverage([])
     assert rep.n_records == 0
     assert "No records" in rep.verdict
+
+
+# ---------------------------------------------------------------------------
+# Schema drift: fields that arrive as objects instead of strings
+# ---------------------------------------------------------------------------
+
+def test_infer_ph_accepts_object_medium():
+    """DBAASP returns medium as an object in some responses.
+
+    Passing the dict through killed scripts/audit_data.py outright with
+    AttributeError: 'dict' object has no attribute 'lower', so the audit could
+    not be regenerated at all and a stale report stayed in place.
+    """
+    assert infer_ph_from_medium({"id": 3, "name": "Mueller-Hinton broth"}) \
+        == infer_ph_from_medium("Mueller-Hinton broth")
+    assert infer_ph_from_medium({"id": 3}) is None
+    assert infer_ph_from_medium(None) is None
+    assert infer_ph_from_medium("") is None
+    assert infer_ph_from_medium([{"name": "MHB"}]) == infer_ph_from_medium("MHB")
+
+
+def test_coerce_text_shapes():
+    assert coerce_text("MHB") == "MHB"
+    assert coerce_text({"name": "MHB"}) == "MHB"
+    assert coerce_text({"label": "MHB"}) == "MHB"
+    assert coerce_text(["a", "b"]) == "a b"
+    assert coerce_text(None) == ""
+    assert coerce_text({}) == ""
+    assert coerce_text(7.4) == "7.4"
+    # Unnamed object: fall back to its scalar values rather than a repr.
+    got = coerce_text({"x": "alpha", "y": "beta"})
+    assert "alpha" in got and "beta" in got and "{" not in got
+
+
+def test_object_medium_does_not_leak_repr_into_notes():
+    """A repr in the notes would be scanned by the pH parser.
+
+    str({'id': 3, 'name': 'MHB'}) contains braces and quotes; if that reaches
+    the free-text field, parse_ph searches it for a stated pH. The flattened
+    text must carry the name and nothing else.
+    """
+    recs = extract_activities({
+        "id": 1, "name": "test", "sequence": "AAAA",
+        "targetActivities": [{
+            "concentration": "16",
+            "medium": {"id": 3, "name": "Mueller-Hinton broth"},
+            "targetSpecies": "Listeria monocytogenes",
+        }],
+    })
+    assert len(recs) == 1
+    assert recs[0].medium is not None
+    assert "{" not in recs[0].medium and "'" not in recs[0].medium
+    assert "Mueller-Hinton" in recs[0].medium
+    # pH came from the medium mapping, not from text inside a repr.
+    assert recs[0].ph_source == "medium_inferred"
+
+
+def test_extract_activities_survives_object_fields():
+    """The whole row must still be produced, not dropped."""
+    recs = extract_activities({
+        "id": 2, "name": "t2", "sequence": "KKKK",
+        "targetActivities": [{
+            "concentration": "8",
+            "medium": {"id": 9},
+            "note": {"text": "assayed at pH 5.5"},
+            "targetSpecies": "Escherichia coli",
+        }],
+    })
+    assert len(recs) == 1
+    # The pH is stated in an object-valued note; flattening must expose it.
+    assert recs[0].ph == 5.5
+    assert recs[0].has_explicit_ph

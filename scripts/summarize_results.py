@@ -234,7 +234,7 @@ extrapolative prediction, which is the situation a formulator is in.
 
 ## 5. Public databases cannot support a pH claim
 
-*Source: `reports/coverage_audit.txt`, re-analysed by `scripts/reaudit.py`*
+*Source: `reports/coverage_audit.txt`*
 
 | | |
 |---|---|
@@ -243,9 +243,24 @@ extrapolative prediction, which is the situation a formulator is in.
 | Stating ionic strength | **{n_salt}** |
 | Peptides measured at >1 explicitly stated pH | **0** |
 
-Every explicitly stated pH is neutral broth (7.0 and 7.4). The audit's own
-first verdict of MARGINAL counted medium-inferred pH as variation; restricted
-to stated values the corpus has no pH axis at all.
+Every explicitly stated pH is neutral broth (7.0 and 7.4). Restricted to
+stated values the corpus has no pH axis at all.
+
+The audit originally returned MARGINAL, on 26 peptides said to vary in pH.
+That count included pH inferred from a medium name, which is a nominal number
+attached to a label rather than a measurement, so a peptide tested in two
+media appeared to vary in pH when nobody had measured it. The interquartile
+spread was inflated the same way, and both fed the verdict thresholds
+directly. `audit_ph_coverage` now counts explicit pH only and reports the
+inferred-inclusive figure beside it; the verdict is INSUFFICIENT.
+
+The distinction decides the project's direction, so it is worth stating
+plainly rather than as a footnote. MARGINAL recommends constraining the pH
+response and letting a model fit the residual. INSUFFICIENT says a supervised
+model cannot learn pH dependence from this corpus at all, and would instead
+learn peptide identity while reporting a flattering cross-validation score.
+Finding 6 below is that prediction coming true: R2 0.16 under honest grouping
+against 0.42 under a grouping that split the same peptide across folds.
 
 The curated checkerboard literature is no better: **0 of 8 rows state a pH**,
 in a literature whose subject is peptide-acid interaction. Recovering pH from
