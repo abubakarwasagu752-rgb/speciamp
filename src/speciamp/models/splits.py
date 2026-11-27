@@ -199,16 +199,55 @@ def combined_groups(
     species: Sequence[str],
     threshold: float = 0.8,
 ) -> np.ndarray:
-    """Groups that are unique per (peptide cluster, organism) pair.
+    """Groups in which neither a peptide nor an organism can cross a fold.
 
-    The strictest setting: the test fold contains neither a peptide similar to
-    any in training nor an organism seen in training. This is the number to
-    quote when claiming the model generalises.
+    Connected components of the bipartite graph whose nodes are peptide
+    clusters and organisms, with one edge per record. Keeping a whole component
+    together is the only way to guarantee that a test fold shares no peptide
+    AND no organism with training.
+
+    This replaces a version that grouped by the (peptide cluster, organism)
+    PAIR, which was not stricter but leakier: the same peptide tested against
+    two organisms landed in two different groups, so a fold boundary could fall
+    between them and put an identical sequence on both sides. It showed up as
+    max_train_test_identity = 1.0 and an R2 that rose from 0.16 to 0.42 when
+    the "stricter" grouping was selected -- a tell that should always be read
+    as leakage rather than as generalisation.
+
+    Beware the trade-off this construction makes explicit: if a few peptides
+    were each tested against many organisms, the graph collapses into one giant
+    component and no split is possible. That is not a defect of the code, it is
+    the dataset telling you it cannot support a claim of joint generalisation.
+    ``GroupedSplitter`` will raise with a clear message in that case.
     """
-    pep = peptide_cluster_groups(sequences, threshold)
-    org = organism_groups(species)
-    pairs = np.stack([pep, org], axis=1)
-    _, labels = np.unique(pairs, axis=0, return_inverse=True)
+    pep = np.asarray(peptide_cluster_groups(sequences, threshold))
+    org = np.asarray(organism_groups(species))
+    n = len(pep)
+    if n == 0:
+        return np.array([], dtype=int)
+
+    # Union-find over peptide-cluster and organism nodes. Organism ids are
+    # offset so the two namespaces cannot collide.
+    offset = int(pep.max()) + 1 if n else 0
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    for p_, o_ in zip(pep, org, strict=True):
+        union(int(p_), int(o_) + offset)
+
+    roots = np.array([find(int(p_)) for p_ in pep])
+    _, labels = np.unique(roots, return_inverse=True)
     return labels
 
 

@@ -108,6 +108,19 @@ def main() -> int:
     else:
         groups = combined_groups(sequences or [], species or [],
                                  args.identity_threshold)
+        n_comb = len(np.unique(groups))
+        n_pep = len(np.unique(peptide_cluster_groups(sequences or [],
+                                                     args.identity_threshold)))
+        log.info("joint grouping: %d components (peptide-only gives %d)",
+                 n_comb, n_pep)
+        if n_comb < args.n_splits:
+            log.error("")
+            log.error("Only %d connected component(s): peptides and organisms "
+                      "are too densely crossed to separate both at once.", n_comb)
+            log.error("That is the dataset refusing the claim, not a code "
+                      "failure. Use --grouping peptide and state in the methods "
+                      "that joint generalisation could not be tested.")
+            return 1
 
     n_groups = len(np.unique(groups))
     log.info("grouping=%s -> %d groups", args.grouping, n_groups)
