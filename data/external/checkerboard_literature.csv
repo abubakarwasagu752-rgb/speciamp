@@ -1,0 +1,41 @@
+# Curated peptide x organic-acid checkerboard measurements from the literature.
+#
+# PURPOSE
+# This is the empirical layer of the project. Every result so far -- the bias
+# map, the parameter-bias experiment, the pH-extrapolation result -- rests on
+# synthetic ground truth. These rows are real measurements, and fitting
+# gamma_syn and gamma_ant to them is what turns the interaction model from a
+# simulation argument into a claim about the world.
+#
+# STATUS: UNVERIFIED. Every row was transcribed from abstracts, tables or
+# search results, not from a full-text reading. Treat it as a worklist, not
+# as data. Check each row against the paper before it backs any published
+# number, and set verified=yes only then. scripts/fit_checkerboard.py refuses
+# to fit unverified rows unless explicitly told to.
+#
+# COLUMN NOTES
+#   fici            as reported. Where a paper gives a range, fici_low and
+#                   fici_high are filled and fici holds the midpoint.
+#   ph              assay pH. BLANK means the paper did not state one, which
+#                   is the common case and is the central limitation here.
+#   mic_pep/_acid   single-agent MICs, needed to place the combination on the
+#                   isobole. Units as reported; see unit columns.
+#   n_agents        2 for a peptide+acid pair. Rows with 3 are multi-component
+#                   consortia and are excluded from the two-agent fit.
+#
+# FICI CONVENTION
+# The bacteriocin literature uses: full synergy <=0.5, partial synergy
+# 0.5-0.75, additive 0.75-1.0, indifferent 1.0-2.0, antagonism >=2.0
+# (Frontiers in Microbiology 2017, 8:1205). Note this differs from the
+# clinical convention of antagonism >4.0 that speciamp.models.classify_fici
+# currently uses.
+#
+peptide,acid,organism,fici,fici_low,fici_high,ph,mic_pep,mic_pep_unit,mic_acid,mic_acid_unit,n_agents,medium,reference,doi,verified,notes
+nisin_A,citric,Staphylococcus aureus,0.3125,0.25,0.375,,,,,,2,,Zhao et al. 2017 Food Addit Contam A 34:12,10.1080/19440049.2017.1366076,no,"Range 0.25-0.375 reported; midpoint stored. Single-agent MICs not captured from abstract."
+nisin_A,citric,Listeria monocytogenes,0.2825,0.19,0.375,,,,,,2,,Zhao et al. 2017 Food Addit Contam A 34:12,10.1080/19440049.2017.1366076,no,"Range 0.19-0.375 reported; midpoint stored."
+nisin_A,citric,Listeria monocytogenes 10403S,0.5,,,,250,ug/ml,4000,ug/ml,2,,Sci Tech Asia (TCI) nisin+citric acid vs Lm 10403S,,no,"Synergy at 62.5 ug/ml nisin + 1000 ug/ml citric. Check: 62.5/250 + 1000/4000 = 0.5, internally consistent."
+nisin_Z,citric,Listeria ivanovii HPB28,0.625,,,,1.56,ug/ml,0.4,percent_w_v,2,,Naimi et al. 2022 Microbiol Spectr,10.1128/spectrum.00406-21,no,"Reported as partial synergy."
+nisin_Z,lactic,Listeria ivanovii HPB28,0.75,,,,1.56,ug/ml,0.2,percent_v_v,2,,Naimi et al. 2022 Microbiol Spectr,10.1128/spectrum.00406-21,no,"Reported as partial synergy. Lactic acid MIC differs between organisms in the source table (0.2 and 0.4 percent); confirm which applies."
+microcin_J25,citric,Salmonella Newport ATCC 6962,0.5,,,,,,,,3,,Naimi et al. 2022 Microbiol Spectr,10.1128/spectrum.00406-21,no,"THREE-agent consortium (MccJ25 + reuterin + citric). Excluded from two-agent fit; retained for context."
+microcin_J25,lactic,Salmonella Newport ATCC 6962,0.5,,,,,,,,3,,Naimi et al. 2022 Microbiol Spectr,10.1128/spectrum.00406-21,no,"THREE-agent consortium. Excluded from two-agent fit."
+pediocin_PA1,citric,Listeria ivanovii HPB28,0.75,,,,0.09,ug/ml,0.4,percent_w_v,3,,Naimi et al. 2022 Microbiol Spectr,10.1128/spectrum.00406-21,no,"THREE-agent (pediocin + citric + lactic). mic_pep inferred from '1/2 MIC pediocin PA-1 (0.045 ug/mL)'; confirm."

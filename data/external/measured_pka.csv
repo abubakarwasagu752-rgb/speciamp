@@ -1,0 +1,46 @@
+# Tabulated experimental pKa at zero and finite ionic strength.
+#
+# Source: Harris, D.C., Quantitative Chemical Analysis, Appendix G (Acid
+# Dissociation Constants), which tabulates pKa at ionic strength 0 and at
+# 0.1 M for each ionization step. Values are at 25 C unless the source notes
+# otherwise. Harris's compilation draws on the critically evaluated
+# experimental literature (Martell & Smith / NIST stability-constant work).
+#
+# These are TABULATED EXPERIMENTAL values, not measurements made in this
+# project, and not calculated values. That is the point: the I = 0.1 column
+# is an experimental target that our activity correction must reproduce from
+# the I = 0 column without being shown the answer.
+#
+# Only acids present in speciamp's own registry are listed, so every row is
+# testable. Oxalic and glutaric acid appear in Harris but not in our registry;
+# oxalic pKa1 at I = 0.1 is parenthesised in the source as less reliable in
+# any case. Lactic, sorbic, ascorbic and gluconic acid are absent from the
+# Harris table, so they cannot be validated here -- a real gap, and lactic
+# acid is the single most important food acid, so it is stated in the script
+# output rather than buried.
+#
+# z_protonated is the charge of the protonated (reactant) species for that
+# step, which is what sets the size of the activity correction.
+#
+acid,step,z_protonated,pka_I0,pka_I0p1
+acetic,1,0,4.756,4.56
+benzoic,1,0,4.202,4.01
+propionic,1,0,4.874,4.69
+formic,1,0,3.744,3.57
+butyric,1,0,4.818,4.62
+citric,1,0,3.128,2.90
+citric,2,-1,4.761,4.35
+citric,3,-2,6.396,5.70
+tartaric,1,0,3.036,2.82
+tartaric,2,-1,4.366,3.97
+malic,1,0,3.459,3.24
+malic,2,-1,5.097,4.68
+succinic,1,0,4.207,3.99
+succinic,2,-1,5.636,5.24
+fumaric,1,0,3.02,2.84
+fumaric,2,-1,4.48,4.09
+adipic,1,0,4.424,4.26
+adipic,2,-1,5.420,5.04
+phosphoric,1,0,2.148,1.92
+phosphoric,2,-1,7.198,6.71
+phosphoric,3,-2,12.375,11.52

@@ -2,7 +2,17 @@
 data/raw/*
 data/interim/*
 data/processed/*
-data/external/*
+# data/external is DIFFERENT from the directories above. Those hold generated
+# or downloaded files that any clone can rebuild by running the pipeline, so
+# ignoring them is right. data/external holds datasets curated BY HAND from
+# the literature -- measured pKa values, published checkerboard assays -- which
+# no code can regenerate. Ignoring them meant checkerboard_literature.csv was
+# never committed once in the whole project, and scripts/fit_checkerboard.py
+# fails outright on a clean clone. Track them; tests/test_data_tracked.py now
+# fails if one goes missing.
+!data/external/
+!data/external/*.csv
+!data/external/*.md
 !data/**/.gitkeep
 
 # Outputs

@@ -1,0 +1,155 @@
+[
+  {
+    "name": "LL37",
+    "uniprot": "P49913",
+    "status": "substring",
+    "library_length": 37,
+    "uniprot_length": 170,
+    "offset": 133,
+    "detail": "mature peptide found at offset 133 (leader of 133 residues cleaved)"
+  },
+  {
+    "name": "buforin_II",
+    "uniprot": null,
+    "status": "no_accession",
+    "library_length": 21,
+    "uniprot_length": null,
+    "offset": null,
+    "detail": "no UniProt accession recorded; verify manually against the cited source: Park et al. 1996"
+  },
+  {
+    "name": "clavanin_A",
+    "uniprot": "P80710",
+    "status": "substring",
+    "library_length": 23,
+    "uniprot_length": 80,
+    "offset": 29,
+    "detail": "mature peptide found at offset 29 (leader of 29 residues cleaved)"
+  },
+  {
+    "name": "enterocin_A",
+    "uniprot": "Q47784",
+    "status": "substring",
+    "library_length": 47,
+    "uniprot_length": 65,
+    "offset": 18,
+    "detail": "mature peptide found at offset 18 (leader of 18 residues cleaved)"
+  },
+  {
+    "name": "epsilon_polylysine_30",
+    "uniprot": null,
+    "status": "skipped",
+    "library_length": 0,
+    "uniprot_length": null,
+    "offset": null,
+    "detail": "declared-group polymer, no sequence to verify"
+  },
+  {
+    "name": "indolicidin",
+    "uniprot": "P33046",
+    "status": "substring",
+    "library_length": 13,
+    "uniprot_length": 144,
+    "offset": 130,
+    "detail": "mature peptide found at offset 130 (leader of 130 residues cleaved)"
+  },
+  {
+    "name": "lacticin_3147_A1",
+    "uniprot": null,
+    "status": "no_accession",
+    "library_length": 30,
+    "uniprot_length": null,
+    "offset": null,
+    "detail": "no UniProt accession recorded; verify manually against the cited source: Ryan et al. 1999"
+  },
+  {
+    "name": "lacticin_3147_A2",
+    "uniprot": null,
+    "status": "no_accession",
+    "library_length": 29,
+    "uniprot_length": null,
+    "offset": null,
+    "detail": "no UniProt accession recorded; verify manually against the cited source: Ryan et al. 1999"
+  },
+  {
+    "name": "lactoferricin_B",
+    "uniprot": null,
+    "status": "no_accession",
+    "library_length": 25,
+    "uniprot_length": null,
+    "offset": null,
+    "detail": "no UniProt accession recorded; verify manually against the cited source: Bellamy et al. 1992"
+  },
+  {
+    "name": "leucocin_A",
+    "uniprot": "P34034",
+    "status": "substring",
+    "library_length": 37,
+    "uniprot_length": 61,
+    "offset": 24,
+    "detail": "mature peptide found at offset 24 (leader of 24 residues cleaved)"
+  },
+  {
+    "name": "magainin_2",
+    "uniprot": "P11006",
+    "status": "substring",
+    "library_length": 23,
+    "uniprot_length": 303,
+    "offset": 82,
+    "detail": "mature peptide found at offset 82 (leader of 82 residues cleaved)"
+  },
+  {
+    "name": "melittin",
+    "uniprot": "P01501",
+    "status": "substring",
+    "library_length": 26,
+    "uniprot_length": 70,
+    "offset": 43,
+    "detail": "mature peptide found at offset 43 (leader of 43 residues cleaved)"
+  },
+  {
+    "name": "microcin_J25",
+    "uniprot": "Q9X2V7",
+    "status": "substring",
+    "library_length": 21,
+    "uniprot_length": 58,
+    "offset": 37,
+    "detail": "mature peptide found at offset 37 (leader of 37 residues cleaved)"
+  },
+  {
+    "name": "nisin_A",
+    "uniprot": "P13068",
+    "status": "substring",
+    "library_length": 34,
+    "uniprot_length": 57,
+    "offset": 23,
+    "detail": "mature peptide found at offset 23 (leader of 23 residues cleaved)"
+  },
+  {
+    "name": "nisin_Z",
+    "uniprot": "P29559",
+    "status": "substring",
+    "library_length": 34,
+    "uniprot_length": 57,
+    "offset": 23,
+    "detail": "mature peptide found at offset 23 (leader of 23 residues cleaved)"
+  },
+  {
+    "name": "pediocin_PA1",
+    "uniprot": "P29430",
+    "status": "substring",
+    "library_length": 44,
+    "uniprot_length": 62,
+    "offset": 18,
+    "detail": "mature peptide found at offset 18 (leader of 18 residues cleaved)"
+  },
+  {
+    "name": "sakacin_P",
+    "uniprot": null,
+    "status": "no_accession",
+    "library_length": 43,
+    "uniprot_length": null,
+    "offset": null,
+    "detail": "no UniProt accession recorded; verify manually against the cited source: Tichaczek et al. 1994"
+  }
+]
