@@ -2,17 +2,23 @@
 data/raw/*
 data/interim/*
 data/processed/*
-# data/external is DIFFERENT from the directories above. Those hold generated
-# or downloaded files that any clone can rebuild by running the pipeline, so
-# ignoring them is right. data/external holds datasets curated BY HAND from
-# the literature -- measured pKa values, published checkerboard assays -- which
-# no code can regenerate. Ignoring them meant checkerboard_literature.csv was
-# never committed once in the whole project, and scripts/fit_checkerboard.py
-# fails outright on a clean clone. Track them; tests/test_data_tracked.py now
-# fails if one goes missing.
-!data/external/
-!data/external/*.csv
-!data/external/*.md
+# data/external is DIFFERENT from the three directories above, and nothing in
+# it is ignored. Those hold files any clone can rebuild by running the
+# pipeline, so ignoring them is right. data/external holds the inputs that
+# CANNOT be reproduced by running code:
+#   - values transcribed by hand from papers and reference tables
+#     (measured_pka.csv, checkerboard_literature.csv)
+#   - frozen snapshots of an outside database, which changes under us
+#     (sequence_verification.json records what UniProt returned; the
+#     sequence_verified flags in peptide/library.py rest on it, so re-querying
+#     later is not guaranteed to give the same answer)
+# A rule of data/external/* used to cover all of it, and the cost was invisible:
+# checkerboard_literature.csv was never committed once in the whole project,
+# scripts/fit_checkerboard.py read it happily on every machine where someone
+# had copied it in by hand, and only a clean clone would have failed.
+# tests/test_data_tracked.py now fails if any file here is left uncommitted.
+# Do not reinstate an ignore rule over this directory. Generated output goes in
+# data/processed, which is ignored, so there is no need for one.
 !data/**/.gitkeep
 
 # Outputs
