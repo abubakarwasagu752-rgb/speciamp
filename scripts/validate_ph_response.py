@@ -94,6 +94,16 @@ def main() -> int:
                          "treating them as independent trials inflates the "
                          "test. Set to 1.0 to disable clustering and see the "
                          "uncorrected figure")
+    ap.add_argument("--min-predicted-steps", type=float, default=0.0,
+                    help="keep only series whose PREDICTED MIC change spans at "
+                         "least this many two-fold dilution steps (default 0, "
+                         "keep all). The direction test is meaningless where "
+                         "the predicted change is below the assay's "
+                         "resolution, so restricting to the resolvable subset "
+                         "is the only way to test the model rather than the "
+                         "assay. The cut is made on PREDICTED effect size, "
+                         "which does not depend on the measured outcome, so "
+                         "it is a pre-specification and not a search")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
@@ -149,6 +159,25 @@ def main() -> int:
     log.info("  %-26s %-22s %4s %4s %7s %7s",
              "peptide", "organism", "n", "npH", "r", "rho")
     log.info("  " + "-" * 76)
+
+    floor_ = float(np.log10(2.0))
+    if args.min_predicted_steps > 0:
+        need = args.min_predicted_steps * floor_ / ALPHA_NOMINAL
+        kept = [(k, v) for k, v in series
+                if float(v[CHARGE].max() - v[CHARGE].min()) >= need]
+        log.info("  restricted to series whose predicted change spans >= %.1f",
+                 args.min_predicted_steps)
+        log.info("  dilution steps, i.e. a charge swing >= %.2f units: "
+                 "%d of %d kept", need, len(kept), len(series))
+        log.info("  The cut uses PREDICTED effect size only and never the")
+        log.info("  measured MIC, so it cannot select for a direction.")
+        log.info("")
+        series = kept
+        if not series:
+            log.info("  Nothing survives. No series in this corpus predicts a")
+            log.info("  change large enough for a two-fold dilution series to")
+            log.info("  resolve at that threshold.")
+            return 0
 
     rows = []
     for (seq, org), v in series:
@@ -315,6 +344,7 @@ def main() -> int:
         "n_undefined": n_undef, "n_tied": n_tied,
         "n_clusters": int(len(per_cluster)),
         "identity_threshold": args.identity_threshold,
+        "min_predicted_steps": args.min_predicted_steps,
         "n_as_predicted": neg, "n_opposite": pos,
         "p_uncorrected_by_series": float(p_series),
         "dilution_floor_decades": float(np.log10(2.0)),
