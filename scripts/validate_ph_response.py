@@ -57,6 +57,8 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from scipy import stats  # noqa: E402
 
+from speciamp.models.splits import cluster_sequences  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("phresp")
 
@@ -79,6 +81,14 @@ def main() -> int:
                          "organism grows there, so such a record is an "
                          "acid- or alkali-challenge assay rather than a growth "
                          "MIC, and it sits where it has most leverage")
+    ap.add_argument("--identity-threshold", type=float, default=0.8,
+                    help="sequence identity at which two peptides count as "
+                         "the same for independence (default 0.80). Eight of "
+                         "the series in this corpus are poly-lysine length "
+                         "variants of one peptide against one strain; "
+                         "treating them as independent trials inflates the "
+                         "test. Set to 1.0 to disable clustering and see the "
+                         "uncorrected figure")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
@@ -155,20 +165,68 @@ def main() -> int:
         return 0
 
     res = pd.DataFrame(rows)
-    neg = int((res["spearman_rho"] < 0).sum())
-    pos = int((res["spearman_rho"] > 0).sum())
+
+    # A correlation that is undefined (constant MIC across the series) or
+    # exactly zero carries no direction, so it votes neither way and must not
+    # be counted among the trials.
+    usable = res[res["spearman_rho"].notna() & (res["spearman_rho"] != 0.0)]
+    n_undef = int(res["spearman_rho"].isna().sum())
+    n_tied = int((res["spearman_rho"] == 0.0).sum())
+
+    # Independence. Series sharing a near-identical peptide are not separate
+    # trials: eight of these are poly-lysine length variants of one peptide
+    # against one strain, from one study. Cluster by sequence identity, the
+    # same criterion the cross-validation splits use, and let each cluster
+    # cast one vote -- the median of its series.
+    seqs = sorted(usable["sequence"].unique())
+    if args.identity_threshold >= 1.0:
+        lab = {s: i for i, s in enumerate(seqs)}
+    else:
+        lab = dict(zip(seqs, cluster_sequences(seqs, threshold=args.identity_threshold),
+                       strict=True))
+    usable = usable.assign(cluster=usable["sequence"].map(lab))
+    per_cluster = usable.groupby("cluster")["spearman_rho"].median()
+
+    neg = int((per_cluster < 0).sum())
+    pos = int((per_cluster > 0).sum())
     n = neg + pos
     p = stats.binomtest(neg, n, 0.5, alternative="greater").pvalue if n else float("nan")
+
+    # The uncorrected figure, for contrast only.
+    neg_s = int((usable["spearman_rho"] < 0).sum())
+    p_series = (stats.binomtest(neg_s, len(usable), 0.5,
+                                alternative="greater").pvalue
+                if len(usable) else float("nan"))
 
     log.info("")
     log.info("=" * 78)
     log.info("RESULT")
     log.info("=" * 78)
-    log.info("  series tested                 %d", len(res))
-    log.info("  direction as predicted        %d", neg)
+    log.info("  series computed               %d", len(res))
+    if n_undef or n_tied:
+        log.info("    undefined (constant MIC)    %d   no direction to vote",
+                 n_undef)
+        log.info("    exactly zero                %d   no direction to vote",
+                 n_tied)
+    log.info("  series carrying a direction   %d", len(usable))
+    log.info("  independent peptide clusters  %d   <-- the trials",
+             len(per_cluster))
+    log.info("")
+    log.info("  Clustered at %.0f%% sequence identity, one vote per cluster.",
+             100 * args.identity_threshold)
+    log.info("  Series sharing a near-identical peptide come from one design")
+    log.info("  and are not separate tests of the model.")
+    log.info("")
+    log.info("  direction as predicted        %d of %d clusters", neg, n)
     log.info("  direction opposite            %d", pos)
-    log.info("  median Spearman rho           %+.3f", res["spearman_rho"].median())
-    log.info("  exact binomial p (one-sided)  %.4f", p)
+    log.info("  median Spearman rho           %+.3f",
+             float(usable["spearman_rho"].median()))
+    log.info("  exact binomial p (one-sided)  %.4f   <-- the result", p)
+    log.info("")
+    log.info("  Uncorrected, counting each series as a trial: %d of %d, "
+             "p = %.4f.", neg_s, len(usable), p_series)
+    log.info("  That figure is inflated by pseudoreplication and is shown")
+    log.info("  only so the difference is visible. Do not quote it.")
     log.info("")
     if n and p < 0.05:
         log.info("  The predicted direction holds more often than chance. The")
@@ -177,9 +235,11 @@ def main() -> int:
         log.info("  to and has never seen.")
     elif n:
         log.info("  The predicted direction does NOT hold more often than")
-        log.info("  chance (p = %.3f on %d series). Report this as it stands.", p, n)
+        log.info("  chance (p = %.3f on %d independent clusters). Report this",
+                 p, n)
+        log.info("  as it stands.")
         log.info("  Either charge is not what drives the pH response in this")
-        log.info("  corpus, or %d series cannot resolve it. Do not fit the", n)
+        log.info("  corpus, or %d clusters cannot resolve it. Do not fit the", n)
         log.info("  model to these data and present the fit as a test.")
     log.info("")
     log.info("  Scope. This tests the PEPTIDE half of the model: whether charge")
@@ -191,7 +251,13 @@ def main() -> int:
     out = args.out or (REPO_ROOT / "reports" / "ph_response_validation.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({
-        "n_series": len(res), "n_as_predicted": neg, "n_opposite": pos,
+        "n_series_computed": len(res),
+        "n_series_with_direction": int(len(usable)),
+        "n_undefined": n_undef, "n_tied": n_tied,
+        "n_clusters": int(len(per_cluster)),
+        "identity_threshold": args.identity_threshold,
+        "n_as_predicted": neg, "n_opposite": pos,
+        "p_uncorrected_by_series": float(p_series),
         "median_spearman": float(res["spearman_rho"].median()),
         "binomial_p_one_sided": float(p),
         "min_points": args.min_points, "kept_extremes": args.keep_extremes,
