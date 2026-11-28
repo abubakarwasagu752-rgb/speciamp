@@ -217,7 +217,10 @@ def test_extract_activities_captures_conditions():
     recs = extract_activities(_payload())
     ec = next(r for r in recs if r.target_group == "gram_negative")
     assert ec.ph == pytest.approx(5.5)
-    assert ec.ph_source == "explicit"
+    assert ec.ph_source == "note_discrete", (
+        "a pH found in a note is note-derived, not a curator-entered "
+        "assay condition; see parse_structured_ph"
+    )
     assert ec.nacl_M == pytest.approx(0.15)
     assert ec.value == pytest.approx((16 * 32) ** 0.5)
 
@@ -239,7 +242,7 @@ def test_extraction_survives_missing_fields():
 # The coverage audit -- the gate on the whole modelling strategy
 # ---------------------------------------------------------------------------
 
-def _rec(seq: str, ph: float | None, source: str = "explicit") -> ActivityRecord:
+def _rec(seq: str, ph: float | None, source: str = "structured") -> ActivityRecord:
     return ActivityRecord(
         peptide_id=seq, peptide_name=seq, sequence=seq,
         target_species="Listeria monocytogenes", target_group="gram_positive",
@@ -284,7 +287,7 @@ def test_audit_handles_empty_corpus():
 
 
 def test_audit_counts_ph_sources_separately():
-    recs = ([_rec(f"A{i}", 5.5, "explicit") for i in range(10)]
+    recs = ([_rec(f"A{i}", 5.5, "structured") for i in range(10)]
             + [_rec(f"B{i}", 7.3, "medium_inferred") for i in range(20)]
             + [_rec(f"C{i}", None, "none") for i in range(5)])
     rep = audit_ph_coverage(recs)

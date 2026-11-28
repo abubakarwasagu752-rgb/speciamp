@@ -105,6 +105,17 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--show", type=int, default=40,
                     help="how many sampled records to print (default 40)")
+    ap.add_argument("--extreme", action="store_true",
+                    help="show records whose pH is outside the range any "
+                         "organism grows in. A MIC assay does not happen at "
+                         "pH 2 or pH 12, so such a value is almost certainly "
+                         "a stability or storage range that parse_ph read as "
+                         "an assay condition. These sit at both ends of the "
+                         "x-axis and carry disproportionate leverage in any "
+                         "speciation fit, so they are worth reading one by "
+                         "one before training on them.")
+    ap.add_argument("--extreme-low", type=float, default=2.5)
+    ap.add_argument("--extreme-high", type=float, default=10.0)
     ap.add_argument("--cache", type=Path,
                     default=REPO_ROOT / "data" / "raw" / "dbaasp_cache")
     ap.add_argument("--out", type=Path, default=None)
@@ -170,6 +181,29 @@ def main() -> int:
         log.info("      %s", classify(_notes(r)))
         log.info("      %s", window(_notes(r), r.ph))
         log.info("")
+
+    if args.extreme:
+        ext = [r for r in explicit
+               if r.ph is not None
+               and (r.ph <= args.extreme_low or r.ph >= args.extreme_high)]
+        log.info("")
+        log.info("=" * 78)
+        log.info("EXTREME pH RECORDS (<= %.1f or >= %.1f)",
+                 args.extreme_low, args.extreme_high)
+        log.info("=" * 78)
+        log.info("  %d of %d explicit records (%.1f%%)",
+                 len(ext), len(explicit),
+                 100.0 * len(ext) / max(len(explicit), 1))
+        log.info("  No MIC assay runs at these pH values; the organisms do not")
+        log.info("  grow there. Each line below should be read as: is this an")
+        log.info("  assay condition, or a stability/storage range that")
+        log.info("  parse_ph mistook for one?")
+        log.info("")
+        for r in sorted(ext, key=lambda x: x.ph)[:args.show]:
+            log.info("  [%s] pH %.2f  (%s)  %s", r.peptide_id, r.ph,
+                     r.ph_source, str(r.target_species)[:34])
+            log.info("      %s", window(_notes(r), r.ph))
+            log.info("")
 
     out = args.out or (REPO_ROOT / "reports" / "ph_provenance.json")
     out.parent.mkdir(parents=True, exist_ok=True)

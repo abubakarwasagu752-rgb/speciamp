@@ -31,7 +31,12 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from speciamp.data.dbaasp import to_mg_per_L  # noqa: E402
-from speciamp.features import Condition, feature_provenance, featurise  # noqa: E402
+from speciamp.features import (  # noqa: E402
+    FEATURE_BLOCKS,
+    Condition,
+    feature_provenance,
+    featurise,
+)
 from speciamp.peptide.library import PEPTIDES  # noqa: E402
 
 logging.basicConfig(level=logging.INFO,
@@ -51,6 +56,17 @@ def _load_records(interim: Path) -> pd.DataFrame:
     )
 
 
+def _ionic_strength(row) -> float:
+    """Ionic strength in mol/L for one record, best source first."""
+    val = getattr(row, "ionic_strength_M", None)
+    if val is not None and pd.notna(val):
+        return float(val)
+    val = getattr(row, "nacl_M", None)
+    if val is not None and pd.notna(val):
+        return float(val)
+    return 0.0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -61,6 +77,19 @@ def main() -> int:
                     help="total acid concentration, mol/L")
     ap.add_argument("--require-explicit-ph", action="store_true",
                     help="drop rows whose pH was inferred from the medium name")
+    ap.add_argument("--structured-ph-only", action="store_true",
+                    help="keep only rows whose pH comes from DBAASP's "
+                         "curator-entered ph field. This is the dataset a pH "
+                         "claim should rest on; --require-explicit-ph also "
+                         "admits values parsed out of free-text notes, which "
+                         "are robustness annotations rather than assay "
+                         "conditions")
+    ap.add_argument("--peptide-only", action="store_true",
+                    help="build the peptide-alone baseline dataset: drops the "
+                         "acid, speciation and interaction features instead of "
+                         "emitting them as constants")
+    ap.add_argument("--allow-constant-features", action="store_true",
+                    help="skip the zero-variance check (not recommended)")
     ap.add_argument("--measures", default="MIC",
                     help="comma-separated activity measures to keep")
     ap.add_argument("--data-root", default=None)
@@ -75,12 +104,31 @@ def main() -> int:
     n0 = len(df)
     exclusions: list[tuple[str, int]] = []
 
-    def drop(mask: pd.Series, reason: str) -> None:
+    def drop(mask, reason: str) -> None:
+        """Drop rows where mask is True, recording how many and why.
+
+        The mask is coerced to a real boolean Series first. It arrived as
+        object/string dtype once: the parquet is read with arrow-backed string
+        dtype and Series.map() can preserve an extension dtype, so booleans
+        returned by a lambda came back as strings and .sum() concatenated them
+        instead of counting, surfacing as "invalid literal for int() with base
+        10: ''". A non-boolean filter mask is never correct here.
+        """
         nonlocal df
-        n = int(mask.sum())
+        m = pd.Series(mask)
+        if m.dtype != bool:
+            try:
+                m = m.fillna(False).astype(bool)
+            except (TypeError, ValueError) as exc:
+                raise TypeError(
+                    f"drop({reason!r}) got a mask of dtype {m.dtype} that "
+                    f"cannot be read as boolean: {exc}"
+                ) from exc
+        m = m.reindex(df.index, fill_value=False)
+        n = int(m.sum())
         if n:
             exclusions.append((reason, n))
-            df = df[~mask].copy()
+            df = df[~m].copy()
 
     # --- filtering -------------------------------------------------------
     keep = {m.strip().upper() for m in args.measures.split(",")}
@@ -90,8 +138,14 @@ def main() -> int:
     drop(df["sequence"].isna() | (df["sequence"].astype(str).str.len() < 5),
          "sequence missing or shorter than 5 residues")
     drop(df["ph"].isna(), "no pH information")
-    if args.require_explicit_ph:
-        drop(~df["ph_source"].isin(["explicit", "range_midpoint"]),
+    # ph_source is now structured / note_discrete / note_range /
+    # medium_inferred / none. The old labels explicit and range_midpoint no
+    # longer exist, so a filter on them would match nothing and drop the lot.
+    if args.structured_ph_only:
+        drop(~df["ph_source"].eq("structured"),
+             "pH not from DBAASP's structured ph field")
+    elif args.require_explicit_ph:
+        drop(~df["ph_source"].isin(["structured", "note_discrete", "note_range"]),
              "pH inferred from medium name, not stated")
     drop(df["target_group"] == "unknown", "target organism not classifiable")
 
@@ -149,7 +203,13 @@ def main() -> int:
         Condition(
             peptide=str(r.sequence), pH=float(r.ph),
             acid=args.acid, acid_total_M=args.acid_M,
-            nacl_M=float(r.nacl_M) if pd.notna(r.nacl_M) else 0.0,
+            # Condition.nacl_M is the ionic-strength input despite its name
+            # (features/build.py feeds it to background_salt_M and to
+            # ionic_strength_M directly). Prefer the charge-corrected value
+            # from DBAASP's ionicStrength + saltType fields, which is a true
+            # I = 0.5*sum(c z^2) and so is right for CaCl2 and MgCl2 as well
+            # as NaCl. Fall back to the NaCl concentration parsed from notes.
+            nacl_M=_ionic_strength(r),
             target_group=str(r.target_group),
         )
         for r in df.itertuples()
@@ -157,8 +217,60 @@ def main() -> int:
     log.info("featurising %d conditions on %d workers", len(conds), args.n_jobs)
     feats = featurise(conds, n_jobs=args.n_jobs, warn_unverified=True)
 
+    # --- guard against a silently degenerate feature matrix ---------------
+    # With no acid present every speciation and interaction column is a
+    # constant, and a constant column carries no information at all. That is
+    # worse than a crash because it is invisible downstream: the ablation
+    # still runs and still reports a number.
+    acid_blocks = set(FEATURE_BLOCKS["speciation"]) | set(FEATURE_BLOCKS["interaction"])
+    present = [c for c in acid_blocks if c in feats.columns]
+
+    # Only features that DEPEND on pH or ionic strength are required to vary.
+    # Per-acid identity descriptors (logP, proton count) are constant by
+    # construction when a single acid is used, and complexation is zero without
+    # a divalent cation. Flagging those would be a false alarm, and a guard
+    # that cries wolf gets switched off.
+    MUST_VARY = {
+        "acid_undissoc_M", "acid_undissoc_frac", "acid_pka1_cond",
+        "acid_pka1_shift", "pH_minus_pka1", "ionic_strength_M",
+        "acid_undissoc_M_surface", "acid_undissoc_frac_ideal",
+        "acid_undissoc_M_ideal",
+    }
+    constant = [c for c in present
+                if c in MUST_VARY and feats[c].nunique(dropna=False) <= 1]
+
+    if args.peptide_only or not args.acid:
+        if not args.acid and not args.peptide_only:
+            log.warning("")
+            log.warning("No --acid given, so every speciation and interaction "
+                        "feature would be a constant.")
+            log.warning("Dropping those %d columns and building the "
+                        "PEPTIDE-ONLY baseline dataset instead.", len(present))
+            log.warning("This is usually the right thing: DBAASP activity "
+                        "records are single-agent MICs with no acid present, "
+                        "so there is no acid to speciate.")
+            log.warning("")
+        feats = feats.drop(columns=present, errors="ignore")
+        dataset_kind = "peptide_only"
+    else:
+        dataset_kind = f"peptide_plus_{args.acid}"
+        if constant and not args.allow_constant_features:
+            log.error("")
+            log.error("%d pH-dependent speciation feature(s) are constant "
+                      "across every row:", len(constant))
+            for c in sorted(constant)[:12]:
+                log.error("    %s", c)
+            log.error("")
+            log.error("A constant feature carries no information and will make "
+                      "any ablation meaningless.")
+            log.error("Check that --acid-M is non-zero and that pH actually "
+                      "varies in the retained rows, or pass "
+                      "--allow-constant-features if this is deliberate.")
+            return 1
+
     meta_cols = ["peptide_name", "sequence", "target_species", "target_group",
                  "ph", "ph_source", "medium", "reference",
+                 "ionic_strength_M", "salt_type", "nacl_M",
                  "mic_mg_L", "log10_mic_mg_L"]
     meta = df[[c for c in meta_cols if c in df.columns]].reset_index(drop=True)
     out = pd.concat([meta, feats.drop(columns=["peptide"], errors="ignore")], axis=1)
@@ -177,7 +289,13 @@ def main() -> int:
         "exclusions": [{"reason": r, "n": n} for r, n in exclusions],
         "acid_assumed": args.acid,
         "acid_total_M": args.acid_M,
+        "dataset_kind": dataset_kind,
         "require_explicit_ph": args.require_explicit_ph,
+        "structured_ph_only": args.structured_ph_only,
+        "ph_source_counts": (out["ph_source"].value_counts().to_dict()
+                             if "ph_source" in out else None),
+        "n_with_ionic_strength": (int(out["ionic_strength_M"].notna().sum())
+                                  if "ionic_strength_M" in out else None),
         "measures_kept": sorted(keep),
         "n_unique_sequences": int(out["sequence"].nunique())
         if "sequence" in out else None,

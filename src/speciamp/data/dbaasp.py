@@ -83,7 +83,12 @@ def _name(value: object) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
-        for key in ("name", "value", "description"):
+        # "text" and "comment" are tried last, as a strictly additive fallback:
+        # they fire only when none of the vocabulary keys is present, so no
+        # case that already resolved can change. Without them an object-valued
+        # note returns "" and the record silently falls back to a
+        # medium-inferred pH, losing a stated one.
+        for key in ("name", "value", "description", "text", "comment"):
             v = value.get(key)
             if isinstance(v, str) and v.strip():
                 return v
@@ -221,6 +226,92 @@ def infer_ph_from_medium(medium: object) -> float | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Structured experimental-condition fields
+# ---------------------------------------------------------------------------
+# DBAASP activity records carry dedicated "ph", "ionicStrength" and "saltType"
+# fields. They are sparsely populated -- ph in 0.89% of records, ionicStrength
+# in 3.86%, saltType in 4.78% -- but when present they are curator-entered
+# assay conditions, which free-text notes are not.
+#
+# Reading the notes instead was a serious error. A note like
+#   "Also with 0.008 mM ZnCl2, at pH 2 and 10"
+# is a ROBUSTNESS annotation: the same MIC was also obtained under those
+# conditions. The measurement itself was made in the stated medium. Treating
+# "pH 2" there as the assay pH put 45 records at pH 2.0 that were measured
+# near neutrality, and it took only the FIRST value of several listed.
+#
+# Ionic strength is reported in mM. Charge factors convert a salt
+# concentration to true ionic strength, I = 0.5 * sum(c_i * z_i^2):
+#   1:1 (NaCl, KCl)      I = c
+#   2:1 (CaCl2, MgCl2)   I = 3c
+#   3:1 (FeCl3)          I = 6c
+SALT_CHARGE_FACTOR: dict[str, float] = {
+    "nacl": 1.0, "kcl": 1.0, "licl": 1.0, "nabr": 1.0, "nano3": 1.0,
+    "cacl2": 3.0, "mgcl2": 3.0, "zncl2": 3.0, "mncl2": 3.0, "cucl2": 3.0,
+    "nh4cl": 1.0, "na2so4": 3.0,
+    "fecl3": 6.0,
+}
+
+
+def parse_structured_ph(act: dict[str, Any]) -> float | None:
+    """Assay pH from the dedicated field, or None.
+
+    Deliberately strict. A single numeric value is accepted; anything
+    composite ("6.8/7.3/8.0", "5-6") is refused rather than reduced to one
+    number, because one activity record is one MIC and picking a value from a
+    list is how the note-parsing route went wrong.
+    """
+    v = act.get("ph")
+    if not isinstance(v, str):
+        return None
+    s = v.strip()
+    if not s or any(ch in s for ch in "/+,-"):
+        return None
+    try:
+        f = float(s)
+    except ValueError:
+        return None
+    return f if 0.0 <= f <= 14.0 else None
+
+
+def parse_structured_ionic_strength(act: dict[str, Any]) -> tuple[float | None, float | None]:
+    """``(ionic_strength_M, nacl_M)`` from the dedicated fields.
+
+    ``ionicStrength`` is in mM. Composite entries ("100+5", "150/2",
+    "137+2.7+10+1.8", "342-500") and the junk value "." are refused: summing
+    them would need the salt list to line up with the concentration list, and
+    it does not reliably.
+
+    ``nacl_M`` is filled only when the salt actually is NaCl, so it keeps
+    meaning what its name says.
+    """
+    raw = act.get("ionicStrength")
+    if not isinstance(raw, str):
+        return None, None
+    s = raw.strip()
+    if not s or any(ch in s for ch in "/+-") or s == ".":
+        return None, None
+    try:
+        mM = float(s)
+    except ValueError:
+        return None, None
+    if mM < 0 or mM > 5000:
+        return None, None
+    conc_M = mM / 1000.0
+
+    salt = act.get("saltType")
+    key = salt.strip().lower().replace(" ", "") if isinstance(salt, str) else ""
+    if not key or key == ".":
+        # Concentration without a named salt: assume a 1:1 electrolyte, which
+        # is what "ionic strength" conventionally implies, but record no NaCl.
+        return conc_M, None
+    factor = SALT_CHARGE_FACTOR.get(key)
+    if factor is None:
+        return None, None
+    return conc_M * factor, (conc_M if key == "nacl" else None)
+
+
 def parse_salt(text: str | None) -> float | None:
     """Extract NaCl concentration in mol/L from free text, if stated."""
     if not text:
@@ -258,6 +349,10 @@ class ActivityRecord:
     ph: float | None = None
     ph_source: str = "none"  # explicit | range_midpoint | medium_inferred | none
     nacl_M: float | None = None
+    #: True ionic strength in mol/L from the structured ionicStrength and
+    #: saltType fields, charge-corrected. None when absent or uninterpretable.
+    ionic_strength_M: float | None = None
+    salt_type: str | None = None
     temperature_C: float | None = None
     cfu: str | None = None
     reference: str | None = None
@@ -265,7 +360,17 @@ class ActivityRecord:
 
     @property
     def has_explicit_ph(self) -> bool:
-        return self.ph_source in ("explicit", "range_midpoint")
+        """Any pH that was stated rather than inferred from a medium name.
+
+        Includes note-derived values, which are weaker evidence: see
+        :attr:`has_structured_ph` for the trustworthy subset.
+        """
+        return self.ph_source in ("structured", "note_discrete", "note_range")
+
+    @property
+    def has_structured_ph(self) -> bool:
+        """pH from DBAASP's dedicated field: a curator-entered assay condition."""
+        return self.ph_source == "structured"
 
 
 GRAM_POSITIVE_HINTS = (
@@ -446,6 +551,33 @@ def _first(d: dict[str, Any], *keys: str, default: Any = None) -> Any:
     return default
 
 
+def activity_medium(act: dict[str, Any]) -> str | None:
+    """The medium of one activity record, as its abbreviation."""
+    return _name(_first(act, "medium", "mediumName", "experimentalCondition")) or None
+
+
+def activity_notes(act: dict[str, Any]) -> str:
+    """The free text of one activity record that a pH may be stated in.
+
+    Exposed rather than inlined because scripts/audit_ph_provenance.py has to
+    show the EXACT text parse_ph matched against. Rebuilding that string
+    separately would let the two drift, and the audit would then be checking
+    something the parser never saw.
+
+    The medium contributes name AND description here, matching
+    infer_ph_from_medium, because the abbreviation and the full name carry
+    different halves of the lookup.
+    """
+    medium_raw = _first(act, "medium", "mediumName", "experimentalCondition")
+    return " ".join(
+        str(x) for x in [
+            _name_and_description(medium_raw),
+            _name(_first(act, "note", "notes", "comment", default="")),
+            _name(_first(act, "experimentalCondition", default="")),
+        ] if x
+    )
+
+
 def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
     """Flatten one DBAASP peptide record into per-measurement rows."""
     pid = str(_first(peptide, "id", "peptideId", "dbaaspId", default=""))
@@ -471,21 +603,25 @@ def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
         # Keep the object for pH inference (it matches on name AND description),
         # but never let its repr reach the free-text notes that parse_ph and
         # parse_salt search: "{'name': ...}" is not something to run regexes over.
-        medium_text = _name_and_description(medium_raw)
-        medium = _name(medium_raw) or None
-        notes = " ".join(
-            str(x) for x in [
-                medium_text,
-                _name(_first(act, "note", "notes", "comment", default="")),
-                _name(_first(act, "experimentalCondition", default="")),
-            ] if x
-        )
-        ph, is_range = parse_ph(notes)
+        medium = activity_medium(act)
+        notes = activity_notes(act)
+        # Precedence: the curator-entered field, then the free-text note, then
+        # the medium's nominal value. A note is a robustness annotation, not an
+        # assay condition, so it must never outrank the structured field.
+        ph = parse_structured_ph(act)
         if ph is not None:
-            ph_source = "range_midpoint" if is_range else "explicit"
+            ph_source = "structured"
         else:
-            inferred = infer_ph_from_medium(medium_raw)
-            ph, ph_source = (inferred, "medium_inferred") if inferred else (None, "none")
+            ph, is_range = parse_ph(notes)
+            if ph is not None:
+                ph_source = "note_range" if is_range else "note_discrete"
+            else:
+                inferred = infer_ph_from_medium(medium_raw)
+                ph, ph_source = ((inferred, "medium_inferred") if inferred
+                                 else (None, "none"))
+
+        ionic_M, nacl_structured = parse_structured_ionic_strength(act)
+        nacl = nacl_structured if nacl_structured is not None else parse_salt(notes)
 
         species = _name(_first(act, "targetSpecies", "species", "targetName", default=""))
         out.append(ActivityRecord(
@@ -502,7 +638,9 @@ def extract_activities(peptide: dict[str, Any]) -> list[ActivityRecord]:
             medium=medium,
             ph=ph,
             ph_source=ph_source,
-            nacl_M=parse_salt(notes),
+            nacl_M=nacl,
+            ionic_strength_M=ionic_M,
+            salt_type=_name(act.get("saltType")) or None,
             cfu=_first(act, "cfu", "inoculum"),
             reference=str(_first(act, "referenceId", "reference", default="")),
             raw=act,
@@ -560,6 +698,22 @@ class CoverageReport:
     n_peptides_with_multiple_ph: int
     ph_iqr: tuple[float, float] | None
     verdict: str
+    #: Strictest tier: peptides with >1 pH stated as a discrete value actually
+    #: tested, with tolerance-range midpoints and medium-inferred values
+    #: excluded. This is what the verdict uses.
+    #: Authoritative tier: DBAASP's own ph field, curator-entered.
+    n_peptides_with_multiple_ph_structured: int = 0
+    n_records_structured_ph: int = 0
+    n_records_with_ionic_strength: int = 0
+    n_records_structured_ph_and_ionic: int = 0
+    n_peptides_with_multiple_ph_discrete: int = 0
+    #: Loosest tier, reported so the inflation stays visible.
+    n_peptides_with_multiple_ph_incl_inferred: int = 0
+    n_records_discrete_ph: int = 0
+    n_records_range_ph: int = 0
+    ph_iqr_discrete: tuple[float, float] | None = None
+    ph_iqr_incl_range: tuple[float, float] | None = None
+    ph_iqr_incl_inferred: tuple[float, float] | None = None
 
     def summary(self) -> str:
         lines = [
@@ -569,10 +723,23 @@ class CoverageReport:
             f"unique peptides             {self.n_peptides}",
             f"explicit pH stated          {self.n_with_explicit_ph} "
             f"({100 * self.n_with_explicit_ph / max(self.n_records, 1):.1f}%)",
+            f"  of which structured field {self.n_records_structured_ph}"
+            "   (curator-entered assay pH)",
+            f"  of which note-derived     "
+            f"{self.n_records_discrete_ph - self.n_records_structured_ph}"
+            "   (robustness note, NOT an assay pH)",
+            f"  of which note ranges      {self.n_records_range_ph}",
             f"pH inferred from medium     {self.n_with_inferred_ph}",
             f"no pH information           {self.n_without_any_ph}",
             f"NaCl stated                 {self.n_with_salt}",
-            f"peptides measured at >1 pH  {self.n_peptides_with_multiple_ph}",
+            f"ionic strength (structured) {self.n_records_with_ionic_strength}",
+            f"  with a structured pH too  {self.n_records_structured_ph_and_ionic}"
+            "   <-- testable for ionic strength",
+            f"peptides measured at >1 pH  {self.n_peptides_with_multiple_ph_structured}"
+            "   (structured field only; drives the verdict)",
+            f"  same, +note-derived       {self.n_peptides_with_multiple_ph_discrete}",
+            f"  same, counting ranges     {self.n_peptides_with_multiple_ph}",
+            f"  same, counting inferred   {self.n_peptides_with_multiple_ph_incl_inferred}",
         ]
         if self.ph_iqr:
             lines.append(f"pH interquartile range      "
@@ -599,17 +766,52 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
     inferred = [r for r in recs if r.ph_source == "medium_inferred"]
     none_ph = [r for r in recs if r.ph_source == "none"]
 
-    by_pep: dict[str, set[float]] = {}
-    for r in recs:
-        if r.ph is not None:
-            by_pep.setdefault(r.sequence or r.peptide_id, set()).add(round(r.ph, 1))
-    multi = sum(1 for v in by_pep.values() if len(v) > 1)
+    # Within-peptide pH variation is counted in THREE tiers, because "a pH is
+    # present" conflates three different statements:
+    #
+    #   discrete   "MHB also at pH 6 and pH 8"   a condition actually tested
+    #   range      "YPG within pH 5-8"           a tolerance range; its
+    #                                            midpoint is nobody's
+    #                                            measurement
+    #   inferred   medium name -> nominal pH     a label, not a measurement
+    #
+    # Counting the looser tiers inflates both the peptide count and the spread,
+    # and the verdict thresholds below then fire on inflated inputs. A peptide
+    # carrying several tolerance ranges with different midpoints looks like it
+    # varies in pH while nothing was ever measured at more than one, and a
+    # peptide tested in two media looks the same way. Only the discrete tier
+    # can support a claim that this corpus has a pH axis, so that is what the
+    # verdict uses. The looser counts are still reported: the gaps between them
+    # measure how much apparent coverage each mechanism manufactures.
+    def _multi(rows: list[ActivityRecord]) -> int:
+        seen: dict[str, set[float]] = {}
+        for r in rows:
+            if r.ph is not None:
+                seen.setdefault(r.sequence or r.peptide_id, set()).add(round(r.ph, 1))
+        return sum(1 for v in seen.values() if len(v) > 1)
 
-    ph_values = sorted(r.ph for r in recs if r.ph is not None)
-    iqr = None
-    if len(ph_values) >= 4:
-        q = statistics.quantiles(ph_values, n=4)
-        iqr = (q[0], q[2])
+    structured = [r for r in recs if r.ph_source == "structured"]
+    multi_structured = _multi(structured)
+    discrete = [r for r in recs
+                if r.ph_source in ("structured", "note_discrete")]
+    multi_discrete = _multi(discrete)
+    multi = _multi(explicit)
+    multi_incl_inferred = _multi(recs)
+
+    def _iqr(vals: list[float]) -> tuple[float, float] | None:
+        if len(vals) < 4:
+            return None
+        q = statistics.quantiles(vals, n=4)
+        return (q[0], q[2])
+
+    ph_values = sorted(r.ph for r in structured if r.ph is not None)
+    ph_values_discrete = sorted(r.ph for r in discrete if r.ph is not None)
+    ph_values_incl_range = sorted(r.ph for r in explicit if r.ph is not None)
+    ph_values_incl_inferred = sorted(r.ph for r in recs if r.ph is not None)
+    iqr = _iqr(ph_values)
+    iqr_discrete = _iqr(ph_values_discrete)
+    iqr_incl_range = _iqr(ph_values_incl_range)
+    iqr_incl_inferred = _iqr(ph_values_incl_inferred)
 
     def _counts(attr: str) -> dict[str, int]:
         c: dict[str, int] = {}
@@ -622,16 +824,20 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
 
     if n == 0:
         verdict = "No records retrieved. Check the API query before proceeding."
-    elif multi >= 30 and spread >= 0.8:
+    elif multi_structured >= 30 and spread >= 0.8:
         verdict = (
-            f"USABLE. {multi} peptides have measurements at more than one pH and the "
+            f"USABLE. {multi_structured} peptides have measurements at more than one "
+            f"pH in DBAASP's structured ph field ({multi_discrete} also counting "
+            f"note-derived values, {multi_incl_inferred} also counting "
+            f"medium-inferred) and the "
             f"interquartile pH spread is {spread:.2f} units. A supervised model can "
             "learn genuine pH dependence from this corpus. Proceed with the hybrid "
             "speciation+ML design as planned, using peptide-level grouped splits."
         )
-    elif multi >= 10 or spread >= 0.5:
+    elif multi_structured >= 10 or spread >= 0.5:
         verdict = (
-            f"MARGINAL. Only {multi} peptides vary in pH and the interquartile spread "
+            f"MARGINAL. Only {multi_structured} peptides vary in structured-field pH "
+            f"({multi_discrete} counting note-derived values) and the interquartile spread "
             f"is {spread:.2f} units. There is some signal but not enough to fit pH "
             "dependence freely. Recommended: constrain the pH response to the "
             "mechanistic speciation/charge terms (physics-informed, few free "
@@ -640,7 +846,8 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
         )
     else:
         verdict = (
-            f"INSUFFICIENT. Only {multi} peptides have more than one pH and the "
+            f"INSUFFICIENT. Only {multi_structured} peptides have more than one "
+            f"structured-field pH ({multi_discrete} counting note-derived) and the "
             f"interquartile spread is {spread:.2f} units, i.e. essentially all data "
             "sit at standard broth pH. A supervised model CANNOT learn pH dependence "
             "from this corpus; it would learn peptide identity and report a "
@@ -665,4 +872,17 @@ def audit_ph_coverage(records: Iterable[ActivityRecord]) -> CoverageReport:
         n_peptides_with_multiple_ph=multi,
         ph_iqr=iqr,
         verdict=verdict,
+        n_peptides_with_multiple_ph_structured=multi_structured,
+        n_records_structured_ph=len(structured),
+        n_records_with_ionic_strength=sum(
+            1 for r in recs if r.ionic_strength_M is not None),
+        n_records_structured_ph_and_ionic=sum(
+            1 for r in structured if r.ionic_strength_M is not None),
+        n_peptides_with_multiple_ph_discrete=multi_discrete,
+        n_peptides_with_multiple_ph_incl_inferred=multi_incl_inferred,
+        n_records_discrete_ph=len(discrete),
+        n_records_range_ph=len(explicit) - len(discrete),
+        ph_iqr_discrete=iqr_discrete,
+        ph_iqr_incl_range=iqr_incl_range,
+        ph_iqr_incl_inferred=iqr_incl_inferred,
     )

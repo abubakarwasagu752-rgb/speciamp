@@ -9,6 +9,8 @@ signal can be reported as usable. That is the bug these tests pin.
 
 from __future__ import annotations
 
+import pytest
+
 from speciamp.data.dbaasp import (
     ActivityRecord,
     _name,
@@ -39,14 +41,14 @@ def test_medium_inferred_ph_is_not_counted_as_variation():
 
 
 def test_explicit_ph_is_counted_as_variation():
-    recs = [_rec("AAA", 5.0, "explicit"), _rec("AAA", 7.0, "explicit")]
+    recs = [_rec("AAA", 5.0, "structured"), _rec("AAA", 7.0, "structured")]
     rep = audit_ph_coverage(recs)
     assert rep.n_peptides_with_multiple_ph == 1
 
 
 def test_range_midpoint_counts_as_explicit():
     """A stated pH range is a measurement; its midpoint is usable."""
-    recs = [_rec("AAA", 5.0, "range_midpoint"), _rec("AAA", 7.0, "explicit")]
+    recs = [_rec("AAA", 5.0, "note_range"), _rec("AAA", 7.0, "structured")]
     assert audit_ph_coverage(recs).n_peptides_with_multiple_ph == 1
 
 
@@ -69,8 +71,8 @@ def test_verdict_not_rescued_by_inferred_ph():
 
 def test_spread_excludes_inferred_values():
     """IQR driving the verdict is explicit-only; the other is reported too."""
-    recs = [_rec("A", 7.0, "explicit"), _rec("B", 7.0, "explicit"),
-            _rec("C", 7.0, "explicit"), _rec("D", 7.0, "explicit"),
+    recs = [_rec("A", 7.0, "structured"), _rec("B", 7.0, "structured"),
+            _rec("C", 7.0, "structured"), _rec("D", 7.0, "structured"),
             _rec("E", 3.0, "medium_inferred"), _rec("F", 9.0, "medium_inferred")]
     rep = audit_ph_coverage(recs)
     assert rep.ph_iqr == (7.0, 7.0), "explicit values are all 7.0"
@@ -185,25 +187,19 @@ def test_extract_activities_survives_object_fields():
     assert recs[0].has_explicit_ph
 
 
-def test_known_false_positive_prep_buffer_ph_counts_as_explicit():
-    """KNOWN LIMITATION, pinned so it stays visible.
+def test_note_derived_ph_is_labelled_and_kept_out_of_the_verdict():
+    """A pH in a note is never treated as an assay condition.
 
-    parse_ph matches "pH <number>" anywhere in free text with no notion of
-    context, so a purification buffer is indistinguishable from an assay
-    condition. The sentence below is adapted from Naimi 2022, where it
-    describes reuterin production and has nothing to do with the MIC assay.
+    This replaces a test that pinned the opposite behaviour as a known
+    limitation. parse_ph matches "pH <number>" anywhere with no notion of
+    context, so a purification buffer, a robustness annotation and a real
+    assay condition all looked identical. The sentence below is adapted from
+    Naimi 2022, where it describes reuterin production.
 
-    This matters because the coverage audit's verdict is driven by the count
-    of peptides at more than one EXPLICIT pH. If notes of this kind are common
-    in DBAASP, that count is inflated and the verdict is an artefact of this
-    code rather than a property of the database.
-
-    scripts/audit_ph_provenance.py exists to measure how often this happens.
-    No context filter has been added yet: writing one before reading how these
-    notes are actually phrased would only swap an unverified number for
-    another unverified number. When the audit has been read, either this test
-    is replaced by one asserting the prep case is rejected, or the project
-    documents the false-positive rate it accepts.
+    The resolution was not a context filter but reading DBAASP's own ph field,
+    which is curator-entered. Note-derived values still get parsed, because
+    they are better than nothing for records with no structured pH, but they
+    are labelled note_discrete and the coverage verdict ignores them.
     """
     recs = extract_activities({
         "id": 99, "name": "prep", "sequence": "AAAA",
@@ -216,16 +212,64 @@ def test_known_false_positive_prep_buffer_ph_counts_as_explicit():
         }],
     })
     assert len(recs) == 1
-    assert recs[0].ph == 7.0
-    assert recs[0].ph_source == "explicit", (
-        "currently counted as an explicit measurement though it describes "
-        "sample preparation; see scripts/audit_ph_provenance.py"
-    )
+    assert recs[0].ph_source == "note_discrete"
+    assert not recs[0].has_structured_ph
+    rep = audit_ph_coverage(recs)
+    assert rep.n_records_structured_ph == 0
+    assert rep.n_peptides_with_multiple_ph_structured == 0
 
 
-# ---------------------------------------------------------------------------
-# Tolerance ranges are not measurements
-# ---------------------------------------------------------------------------
+def test_structured_ph_outranks_a_contradicting_note():
+    """The real DBAASP failure mode, from peptide 16418.
+
+    Its note reads "Also with 0.008 mM ZnCl2, 0.006 mM NH4Cl, at pH 2 and 10"
+    while the measurement was made in MHB. Reading the note put the record at
+    pH 2.0, roughly five units from where it was measured, and took only the
+    first of the two values listed. The structured field must win outright.
+    """
+    recs = extract_activities({
+        "id": 16418, "sequence": "KKKK",
+        "targetActivities": [{
+            "concentration": "2", "ph": "5.5",
+            "medium": {"name": "MHB", "description": "Mueller Hinton Broth"},
+            "note": "Also with 0.008 mM ZnCl2, 0.006 mM NH4Cl, at pH 2 and 10",
+            "targetSpecies": {"name": "Escherichia coli ATCC 25922"},
+        }],
+    })
+    assert recs[0].ph == 5.5
+    assert recs[0].ph_source == "structured"
+
+
+def test_ionic_strength_is_charge_corrected():
+    """I = 0.5 * sum(c z^2), so a 2:1 salt is three times a 1:1 salt."""
+    def one(salt, mM):
+        return extract_activities({
+            "id": 1, "sequence": "AAAA",
+            "targetActivities": [{"concentration": "4", "saltType": salt,
+                                  "ionicStrength": mM,
+                                  "targetSpecies": "E. coli"}],
+        })[0]
+    assert one("NaCl", "150").ionic_strength_M == pytest.approx(0.150)
+    assert one("NaCl", "150").nacl_M == pytest.approx(0.150)
+    assert one("CaCl2", "100").ionic_strength_M == pytest.approx(0.300)
+    assert one("CaCl2", "100").nacl_M is None, "only NaCl fills nacl_M"
+    assert one("FeCl3", "10").ionic_strength_M == pytest.approx(0.060)
+
+
+def test_composite_condition_values_are_refused_not_guessed():
+    """Picking one number out of a list is how the note route went wrong."""
+    def one(**kw):
+        return extract_activities({
+            "id": 1, "sequence": "AAAA",
+            "targetActivities": [{"concentration": "4",
+                                  "targetSpecies": "E. coli", **kw}],
+        })[0]
+    assert one(ph="6.8/7.3/8.0").ph_source != "structured"
+    assert one(saltType="NaCl", ionicStrength="137+2.7+10+1.8").ionic_strength_M is None
+    assert one(saltType="NaCl", ionicStrength="342-500").ionic_strength_M is None
+    assert one(saltType="NaCl", ionicStrength=".").ionic_strength_M is None
+    assert one(saltType=".", ionicStrength="150").nacl_M is None
+
 
 def test_range_midpoints_do_not_create_a_ph_axis():
     """A peptide with several tolerance ranges has not been measured at >1 pH.
@@ -240,19 +284,19 @@ def test_range_midpoints_do_not_create_a_ph_axis():
     in pH while nothing was ever measured at more than one, which would let a
     corpus with no pH axis return USABLE.
     """
-    recs = [_rec("AAA", 6.5, "range_midpoint"), _rec("AAA", 7.5, "range_midpoint")]
+    recs = [_rec("AAA", 6.5, "note_range"), _rec("AAA", 7.5, "note_range")]
     rep = audit_ph_coverage(recs)
-    assert rep.n_peptides_with_multiple_ph_discrete == 0
+    assert rep.n_peptides_with_multiple_ph_structured == 0
     assert rep.n_peptides_with_multiple_ph == 1, "still reported, just not trusted"
     assert rep.n_records_range_ph == 2
-    assert rep.n_records_discrete_ph == 0
+    assert rep.n_records_structured_ph == 0
 
 
 def test_discrete_values_do_create_a_ph_axis():
-    recs = [_rec("AAA", 6.0, "explicit"), _rec("AAA", 8.0, "explicit")]
+    recs = [_rec("AAA", 6.0, "structured"), _rec("AAA", 8.0, "structured")]
     rep = audit_ph_coverage(recs)
-    assert rep.n_peptides_with_multiple_ph_discrete == 1
-    assert rep.n_records_discrete_ph == 2
+    assert rep.n_peptides_with_multiple_ph_structured == 1
+    assert rep.n_records_structured_ph == 2
 
 
 def test_verdict_is_not_rescued_by_tolerance_ranges():
@@ -260,10 +304,10 @@ def test_verdict_is_not_rescued_by_tolerance_ranges():
     recs = []
     for i in range(40):
         seq = f"PEP{i:03d}"
-        recs += [_rec(seq, 5.5, "range_midpoint"), _rec(seq, 7.5, "range_midpoint")]
+        recs += [_rec(seq, 5.5, "note_range"), _rec(seq, 7.5, "note_range")]
     rep = audit_ph_coverage(recs)
     assert rep.n_peptides_with_multiple_ph == 40
-    assert rep.n_peptides_with_multiple_ph_discrete == 0
+    assert rep.n_peptides_with_multiple_ph_structured == 0
     assert not rep.verdict.startswith("USABLE")
 
 
@@ -275,16 +319,16 @@ def test_summary_breakdown_sits_under_the_line_it_describes():
     report asserted something false about a different quantity, and the error
     was invisible unless the reader happened to add the numbers up.
     """
-    recs = [_rec("A", 7.0, "explicit"), _rec("B", 6.5, "range_midpoint"),
+    recs = [_rec("A", 7.0, "structured"), _rec("B", 6.5, "note_range"),
             _rec("C", None, "none")]
     lines = audit_ph_coverage(recs).summary().splitlines()
     idx = {}
     for i, line in enumerate(lines):
-        for key in ("explicit pH stated", "of which discrete",
-                    "of which range midpoints", "NaCl stated"):
+        for key in ("explicit pH stated", "of which structured field",
+                    "of which note ranges", "NaCl stated"):
             if line.strip().startswith(key):
                 idx[key] = i
-    assert idx["explicit pH stated"] < idx["of which discrete"]
-    assert idx["of which range midpoints"] < idx["NaCl stated"]
+    assert idx["explicit pH stated"] < idx["of which structured field"]
+    assert idx["of which note ranges"] < idx["NaCl stated"]
     rep = audit_ph_coverage(recs)
     assert rep.n_records_discrete_ph + rep.n_records_range_ph == rep.n_with_explicit_ph

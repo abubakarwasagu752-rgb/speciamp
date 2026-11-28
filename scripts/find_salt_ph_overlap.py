@@ -54,7 +54,8 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("overlap")
 
 PARQUET = REPO_ROOT / "data" / "interim" / "dbaasp_records.parquet"
-REQUIRED = ("ph", "ph_source", "nacl_M", "target_species", "value", "measure")
+REQUIRED = ("ph", "ph_source", "ionic_strength_M", "target_species",
+            "value", "measure")
 
 
 def peptide_key(df: pd.DataFrame) -> pd.Series:
@@ -87,22 +88,27 @@ def main() -> int:
 
     df = df.copy()
     df["pep"] = peptide_key(df)
-    df["has_salt"] = df["nacl_M"].notna()
-    df["discrete_ph"] = (df["ph_source"] == "explicit") & df["ph"].notna()
-    df["range_ph"] = (df["ph_source"] == "range_midpoint") & df["ph"].notna()
+    # Both axes come from DBAASP's structured fields. The free-text route was
+    # the reason this query returned "0 salt series at fixed pH": parse_salt
+    # read notes while the populated ionicStrength and saltType fields went
+    # unread, and parse_ph read robustness annotations as assay conditions.
+    df["has_salt"] = df["ionic_strength_M"].notna()
+    df["discrete_ph"] = (df["ph_source"] == "structured") & df["ph"].notna()
+    df["range_ph"] = df["ph_source"].isin(
+        ["note_discrete", "note_range"]) & df["ph"].notna()
 
     log.info("=" * 78)
     log.info("RECORDS STATING BOTH pH AND IONIC STRENGTH")
     log.info("=" * 78)
     log.info("  records                      %d", len(df))
     log.info("  stating NaCl                 %d", int(df["has_salt"].sum()))
-    log.info("  stating a discrete pH        %d", int(df["discrete_ph"].sum()))
+    log.info("  stating a structured pH      %d", int(df["discrete_ph"].sum()))
     both = df["has_salt"] & df["discrete_ph"]
     log.info("  stating BOTH                 %d   <-- the testable set",
              int(both.sum()))
     both_loose = df["has_salt"] & (df["discrete_ph"] | df["range_ph"])
-    log.info("  BOTH, counting pH ranges     %d   (not a measurement; "
-             "shown for contrast)", int(both_loose.sum()))
+    log.info("  BOTH, counting note pH       %d   (a note is not an assay "
+             "condition; shown for contrast)", int(both_loose.sum()))
 
     sub = df[both]
     if sub.empty:
@@ -117,8 +123,9 @@ def main() -> int:
 
     log.info("  peptides involved            %d", sub["pep"].nunique())
     log.info("  organisms involved           %d", sub["target_species"].nunique())
-    log.info("  NaCl range                   %.4f to %.4f M",
-             float(sub["nacl_M"].min()), float(sub["nacl_M"].max()))
+    log.info("  ionic strength range         %.4f to %.4f M",
+             float(sub["ionic_strength_M"].min()),
+             float(sub["ionic_strength_M"].max()))
     log.info("  pH range                     %.2f to %.2f",
              float(sub["ph"].min()), float(sub["ph"].max()))
 
@@ -126,7 +133,7 @@ def main() -> int:
     g = sub.groupby(["pep", "target_species"])
     stats = g.agg(n=("value", "size"),
                   n_ph=("ph", "nunique"),
-                  n_salt=("nacl_M", "nunique")).reset_index()
+                  n_salt=("ionic_strength_M", "nunique")).reset_index()
 
     salt_series = stats[(stats["n_salt"] >= 2) & (stats["n_ph"] == 1)]
     ph_series = stats[(stats["n_ph"] >= 2) & (stats["n_salt"] == 1)]
