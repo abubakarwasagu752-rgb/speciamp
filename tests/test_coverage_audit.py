@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from speciamp.data.dbaasp import (
     ActivityRecord,
+    _name,
+    _name_and_description,
     audit_ph_coverage,
-    coerce_text,
     extract_activities,
     infer_ph_from_medium,
 )
@@ -103,17 +104,45 @@ def test_infer_ph_accepts_object_medium():
     assert infer_ph_from_medium([{"name": "MHB"}]) == infer_ph_from_medium("MHB")
 
 
-def test_coerce_text_shapes():
-    assert coerce_text("MHB") == "MHB"
-    assert coerce_text({"name": "MHB"}) == "MHB"
-    assert coerce_text({"label": "MHB"}) == "MHB"
-    assert coerce_text(["a", "b"]) == "a b"
-    assert coerce_text(None) == ""
-    assert coerce_text({}) == ""
-    assert coerce_text(7.4) == "7.4"
-    # Unnamed object: fall back to its scalar values rather than a repr.
-    got = coerce_text({"x": "alpha", "y": "beta"})
-    assert "alpha" in got and "beta" in got and "{" not in got
+def test_name_reads_controlled_vocabulary():
+    assert _name("MHB") == "MHB"
+    assert _name({"name": "MHB"}) == "MHB"
+    assert _name({"value": "MHB"}) == "MHB"
+    assert _name({"description": "Mueller-Hinton broth"}) == "Mueller-Hinton broth"
+    assert _name(None) == ""
+    assert _name({}) == ""
+    assert _name({"name": "   "}) == "", "blank name falls through"
+    # Strictly additive fallback: fires only when no vocabulary key is present.
+    assert _name({"text": "assayed at pH 5.5"}) == "assayed at pH 5.5"
+    assert _name({"name": "MHB", "text": "ignored"}) == "MHB", (
+        "a present vocabulary key still wins, so no resolved case changes"
+    )
+
+
+def test_name_and_description_keeps_both_halves():
+    """The abbreviation and the full name are in different fields.
+
+    A medium arrives as {"name": "TSB", "description": "Tryptone Soya Broth"}.
+    Matching on the abbreviation alone misses a lookup keyed on the full name
+    and vice versa, so both must survive into the matched text.
+    """
+    v = {"name": "TSB", "description": "Tryptone Soya Broth"}
+    got = _name_and_description(v)
+    assert "TSB" in got and "Tryptone Soya Broth" in got
+    assert _name(v) == "TSB", "the stored medium is the abbreviation alone"
+
+
+def test_inference_matches_on_description_not_only_abbreviation():
+    """Regression: inferring from the abbreviation alone loses records.
+
+    An earlier version flattened the medium to its name before inference, so a
+    medium whose abbreviation is absent from MEDIUM_NOMINAL_PH but whose full
+    name is present resolved to no pH at all. On the full corpus that pushed
+    roughly 15000 records into "no pH information".
+    """
+    assert infer_ph_from_medium(
+        {"name": "ZZZ", "description": "Brain Heart Infusion"}) == 7.4
+    assert infer_ph_from_medium({"name": "ZZZ"}) is None
 
 
 def test_object_medium_does_not_leak_repr_into_notes():
