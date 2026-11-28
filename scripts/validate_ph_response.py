@@ -187,6 +187,9 @@ def main() -> int:
         rho = float(stats.spearmanr(v[CHARGE], v[TARGET]).statistic)
         rows.append({"sequence": seq, "organism": org, "n": int(len(v)),
                      "n_ph": int(v["ph"].nunique()),
+                     "d_charge": float(v[CHARGE].max() - v[CHARGE].min()),
+                     "n_his": (int(v["pep_n_his"].iloc[0])
+                               if "pep_n_his" in v.columns else None),
                      "ph_min": float(v["ph"].min()), "ph_max": float(v["ph"].max()),
                      "pearson_r": r, "spearman_rho": rho})
         log.info("  %-26s %-22s %4d %4d %+7.3f %+7.3f",
@@ -330,6 +333,81 @@ def main() -> int:
         log.info("  The predicted effect exceeds the assay resolution, so the")
         log.info("  direction result above is informative about the model.")
     log.info("")
+    # --- is it charge, or just pH? ---------------------------------------
+    # Net charge falls monotonically with pH for ANY sequence, so "MIC
+    # correlates negatively with charge" is equivalent to "MIC rises with pH".
+    # The direction test alone therefore cannot separate the charge mechanism
+    # from any other pH-dependent one.
+    #
+    # What can separate them is HOW MUCH the peptide titrates per unit pH,
+    # which depends on residue composition rather than on the pH range tested.
+    # Stratifying on that, with pH span held flat, asks whether agreement
+    # tracks titration rather than range.
+    strat: list[dict] | None = None
+    if len(res) >= 9:
+        st = res.copy()
+        st["per_unit"] = st.apply(
+            lambda r: (r["d_charge"] / (r["ph_max"] - r["ph_min"]))
+            if r["ph_max"] > r["ph_min"] else np.nan, axis=1)
+        st = st.dropna(subset=["per_unit"])
+        st = st[st["spearman_rho"].notna() & (st["spearman_rho"] != 0.0)]
+        if len(st) >= 9 and st["per_unit"].nunique() >= 3:
+            st["cluster"] = st["sequence"].map(lab)
+            st["bin"] = pd.qcut(st["per_unit"], 3,
+                                labels=["low", "mid", "high"], duplicates="drop")
+            log.info("=" * 78)
+            log.info("IS IT CHARGE, OR JUST pH?")
+            log.info("=" * 78)
+            log.info("  Net charge falls monotonically with pH for any sequence,")
+            log.info("  so a negative charge-MIC correlation is the same claim as")
+            log.info("  'MIC rises with pH'. The direction alone cannot tell the")
+            log.info("  charge mechanism from any other pH-dependent one.")
+            log.info("")
+            log.info("  Charge swing PER UNIT pH span can. It depends on residue")
+            log.info("  composition, not on the range tested, so if agreement")
+            log.info("  tracks it while pH span stays flat, the effect is")
+            log.info("  compositional.")
+            log.info("")
+            log.info("  %-6s %-14s %-9s %-10s %s", "bin", "per pH unit",
+                     "pH span", "clusters", "p")
+            log.info("  " + "-" * 60)
+            strat = []
+            for b in ("low", "mid", "high"):
+                sub = st[st["bin"] == b]
+                if sub.empty:
+                    continue
+                cl = sub.groupby("cluster")["spearman_rho"].median()
+                cl = cl[cl != 0]
+                nb, nn = int((cl < 0).sum()), int(len(cl))
+                pb = (stats.binomtest(nb, nn, 0.5, alternative="greater").pvalue
+                      if nn else float("nan"))
+                strat.append({"bin": b, "n_clusters": nn, "n_as_predicted": nb,
+                              "p": float(pb),
+                              "per_unit_min": float(sub["per_unit"].min()),
+                              "per_unit_max": float(sub["per_unit"].max()),
+                              "median_ph_span": float(
+                                  (sub["ph_max"] - sub["ph_min"]).median())})
+                log.info("  %-6s %4.2f - %-7.2f %-9.2f %2d/%-7d %.4f", b,
+                         sub["per_unit"].min(), sub["per_unit"].max(),
+                         (sub["ph_max"] - sub["ph_min"]).median(), nb, nn, pb)
+            spans = [s["median_ph_span"] for s in strat]
+            if len(strat) == 3 and max(spans) - min(spans) <= 0.75:
+                log.info("")
+                log.info("  pH span is flat across the bins (%.2f to %.2f), so "
+                         "agreement", min(spans), max(spans))
+                log.info("  is not tracking the width of the pH range. Where the")
+                log.info("  peptide titrates, the prediction holds; where it")
+                log.info("  barely titrates, it is at chance. That is the")
+                log.info("  signature of the charge mechanism rather than of pH")
+                log.info("  acting through something else.")
+            else:
+                log.info("")
+                log.info("  pH span is NOT flat across the bins, so the")
+                log.info("  stratification is partly selecting wider pH ranges")
+                log.info("  and the charge attribution is not clean. Report the")
+                log.info("  direction result without attributing it to charge.")
+            log.info("")
+
     log.info("  Scope. This tests the PEPTIDE half of the model: whether charge")
     log.info("  computed from pKa predicts how potency moves with pH. It says")
     log.info("  nothing about acid speciation, because these are single-agent")
@@ -352,6 +430,7 @@ def main() -> int:
         "median_observed_dlog10_mic": float(pwd["obs_dlog10_mic"].median()),
         "median_charge_span": float(pwd["d_charge"].median()),
         "n_series_below_dilution_floor": below,
+        "stratified_by_titration": strat,
         "underpowered": bool(pwd["pred_dlog10_mic"].median() < 2 * np.log10(2.0)),
         "median_spearman": float(res["spearman_rho"].median()),
         "binomial_p_one_sided": float(p),
