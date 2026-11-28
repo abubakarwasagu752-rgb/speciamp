@@ -66,6 +66,11 @@ FEATURES = REPO_ROOT / "data" / "processed" / "features.csv"
 TARGET = "log10_mic_mg_L"
 CHARGE = "pep_charge"
 
+#: Nominal decades of MIC per unit peptide charge, the model's default alpha.
+#: Used only to size the predicted effect against the assay's resolution; the
+#: direction test does not depend on it.
+ALPHA_NOMINAL = 0.3
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(
@@ -209,8 +214,14 @@ def main() -> int:
         log.info("    exactly zero                %d   no direction to vote",
                  n_tied)
     log.info("  series carrying a direction   %d", len(usable))
-    log.info("  independent peptide clusters  %d   <-- the trials",
-             len(per_cluster))
+    n_voting = int((per_cluster != 0).sum())
+    log.info("  independent peptide clusters  %d", len(per_cluster))
+    if n_voting != len(per_cluster):
+        log.info("    casting a vote              %d   <-- the trials "
+                 "(a cluster whose median rho is exactly 0 abstains)",
+                 n_voting)
+    else:
+        log.info("    casting a vote              %d   <-- the trials", n_voting)
     log.info("")
     log.info("  Clustered at %.0f%% sequence identity, one vote per cluster.",
              100 * args.identity_threshold)
@@ -242,6 +253,54 @@ def main() -> int:
         log.info("  corpus, or %d clusters cannot resolve it. Do not fit the", n)
         log.info("  model to these data and present the fit as a test.")
     log.info("")
+    # --- is the effect even resolvable? ----------------------------------
+    # MICs come from a two-fold dilution series, so the finest change that can
+    # be observed is log10(2) = 0.301 decades. If the predicted change across a
+    # series' pH range is smaller than that, no number of clusters can detect
+    # it, and a null says nothing about the model.
+    floor = float(np.log10(2.0))
+    pw = []
+    for (seq, org), v in series:
+        dz = float(v[CHARGE].max() - v[CHARGE].min())
+        pw.append({"sequence": seq, "organism": org, "d_charge": dz,
+                   "pred_dlog10_mic": ALPHA_NOMINAL * dz,
+                   "obs_dlog10_mic": float(v[TARGET].max() - v[TARGET].min())})
+    pwd = pd.DataFrame(pw)
+    below = int((pwd["pred_dlog10_mic"] < floor).sum())
+    med_pred = float(pwd["pred_dlog10_mic"].median())
+
+    log.info("=" * 78)
+    log.info("IS THE EFFECT RESOLVABLE AT ALL?")
+    log.info("=" * 78)
+    log.info("  MIC comes from a two-fold dilution series, so the smallest")
+    log.info("  observable change is log10(2) = %.3f decades.", floor)
+    log.info("")
+    log.info("  median charge span across a series   %.2f units",
+             float(pwd["d_charge"].median()))
+    log.info("  median PREDICTED change (alpha %.1f)  %.3f decades = %.2f steps",
+             ALPHA_NOMINAL, med_pred, med_pred / floor)
+    log.info("  median OBSERVED change               %.3f decades",
+             float(pwd["obs_dlog10_mic"].median()))
+    log.info("  series predicted BELOW one step      %d of %d (%.0f%%)",
+             below, len(pwd), 100.0 * below / max(len(pwd), 1))
+    log.info("")
+    if med_pred < 2 * floor:
+        log.info("  UNDERPOWERED BY CONSTRUCTION. The predicted effect is at or")
+        log.info("  below the assay's resolution for most series, so a null")
+        log.info("  direction is uninformative about the model: the experiment")
+        log.info("  could not have resolved the effect either way.")
+        log.info("")
+        log.info("  A usable test needs a peptide whose net charge moves by")
+        log.info("  about %.1f units across the pH range tested, to clear two",
+                 2 * floor / ALPHA_NOMINAL)
+        log.info("  dilution steps. The median here is %.2f. Histidine-rich",
+                 float(pwd["d_charge"].median()))
+        log.info("  peptides titrate near pH 6 and would give the largest")
+        log.info("  swing over the food-relevant range.")
+    else:
+        log.info("  The predicted effect exceeds the assay resolution, so the")
+        log.info("  direction result above is informative about the model.")
+    log.info("")
     log.info("  Scope. This tests the PEPTIDE half of the model: whether charge")
     log.info("  computed from pKa predicts how potency moves with pH. It says")
     log.info("  nothing about acid speciation, because these are single-agent")
@@ -258,6 +317,12 @@ def main() -> int:
         "identity_threshold": args.identity_threshold,
         "n_as_predicted": neg, "n_opposite": pos,
         "p_uncorrected_by_series": float(p_series),
+        "dilution_floor_decades": float(np.log10(2.0)),
+        "median_predicted_dlog10_mic": float(pwd["pred_dlog10_mic"].median()),
+        "median_observed_dlog10_mic": float(pwd["obs_dlog10_mic"].median()),
+        "median_charge_span": float(pwd["d_charge"].median()),
+        "n_series_below_dilution_floor": below,
+        "underpowered": bool(pwd["pred_dlog10_mic"].median() < 2 * np.log10(2.0)),
         "median_spearman": float(res["spearman_rho"].median()),
         "binomial_p_one_sided": float(p),
         "min_points": args.min_points, "kept_extremes": args.keep_extremes,
