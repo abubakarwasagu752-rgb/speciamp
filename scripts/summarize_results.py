@@ -124,8 +124,74 @@ def main() -> int:
 
     # ---- data audit ------------------------------------------------------
     n_records = grab(coverage, r"records\s+(\d+)")
+    n_peptides = grab(coverage, r"unique peptides\s+(\d+)")
     n_explicit = grab(coverage, r"explicit pH stated\s+(\d+)")
-    n_salt = grab(coverage, r"NaCl stated\s+(\d+)")
+    n_structured = grab(coverage, r"of which structured field\s+(\d+)")
+    n_note = grab(coverage, r"of which note-derived\s+(\d+)")
+    n_note_rng = grab(coverage, r"of which note ranges\s+(\d+)")
+    n_inferred = grab(coverage, r"pH inferred from medium\s+(\d+)")
+    n_nacl = grab(coverage, r"NaCl stated\s+(\d+)")
+    n_ionic = grab(coverage, r"ionic strength \(structured\)\s+(\d+)")
+    n_both = grab(coverage, r"with a structured pH too\s+(\d+)")
+    multi_struct = grab(coverage, r"peptides measured at >1 pH\s+(\d+)")
+    multi_note = grab(coverage, r"same, \+note-derived\s+(\d+)")
+    multi_rng = grab(coverage, r"same, counting ranges\s+(\d+)")
+    multi_inf = grab(coverage, r"same, counting inferred\s+(\d+)")
+    ph_iqr = grab(coverage, r"pH interquartile range\s+([\d.]+ - [\d.]+)")
+    verdict = grab(coverage, r"\n(USABLE|MARGINAL|INSUFFICIENT)")
+
+    # ---- experiments that rest on measurements ---------------------------
+    pka = read_json(R / "pka_validation.json")
+    shelf = read_json(R / "shelf_life_impact.json")
+    phresp = read_json(R / "ph_response_validation.json")
+    overlap = read_json(R / "salt_ph_overlap.json")
+
+    def _g(d, *keys, fmt="{}"):
+        if not d:
+            return MISSING
+        v = d
+        for k in keys:
+            if not isinstance(v, dict) or k not in v:
+                return MISSING
+            v = v[k]
+        return fmt.format(v) if v is not None else MISSING
+
+    pka_n = _g(pka, "n")
+    pka_rmse = _g(pka, "rmse_corrected", fmt="{:.4f}")
+    pka_rmse0 = _g(pka, "rmse_uncorrected", fmt="{:.4f}")
+    pka_removed = _g(pka, "fraction_error_removed", fmt="{:.1%}")
+    salt_series = _g(overlap, "pairs_salt_series_fixed_ph")
+    ph_series = _g(overlap, "pairs_ph_series_fixed_salt")
+    resp_clusters = _g(phresp, "n_clusters")
+    resp_ok = _g(phresp, "n_as_predicted")
+    resp_p = _g(phresp, "binomial_p_one_sided", fmt="{:.4f}")
+    resp_ceiling = _g(phresp, "median_predicted_dlog10_mic", fmt="{:.3f}")
+
+    strat = (phresp or {}).get("stratified_by_titration") or []
+    strat_rows = "\n".join(
+        f"| {s['bin']} | {s['per_unit_min']:.2f}-{s['per_unit_max']:.2f} | "
+        f"{s['median_ph_span']:.2f} | {s['n_as_predicted']}/{s['n_clusters']} | "
+        f"{s['p']:.4f} |" for s in strat) or f"| {MISSING} | | | | |"
+
+    shelf_rows = (shelf or {}).get("products") or []
+    grows = [r for r in shelf_rows
+             if isinstance(r.get("days_corrected"), (int, float))
+             and r["days_corrected"] <= 90]
+    worst = max(grows, key=lambda r: r.get("pct_overestimated", 0),
+                default=None) if grows else None
+    shelf_name = worst["product"] if worst else MISSING
+    shelf_corr = f"{worst['days_corrected']:.1f}" if worst else MISSING
+    shelf_naive = f"{worst['days_naive']:.1f}" if worst else MISSING
+    shelf_pct = f"{worst['pct_overestimated']:.0f}" if worst else MISSING
+    shelf_ha = f"{worst['overestimate_pct']:.1f}" if worst else MISSING
+
+    ceiling = read_json(R / "train_summary.json") or {}
+    mc = ceiling.get("measurement_ceiling") or {}
+    r2_ceiling = f"{mc['r2_ceiling']:.3f}" if "r2_ceiling" in mc else MISSING
+    rep_sd = f"{mc['median_replicate_sd']:.3f}" if "median_replicate_sd" in mc else MISSING
+    rep_over = (f"{100*mc['frac_above_one_dilution']:.0f}"
+                if "frac_above_one_dilution" in mc else MISSING)
+    rep_pairs = mc.get("n_repeated_pairs", MISSING)
 
     # ---- baseline --------------------------------------------------------
     best_r2 = best_rmse = MISSING
@@ -232,50 +298,72 @@ This is what "Prediction" in the project title refers to. It is not a claim of
 lower in-range error -- the ablation shows that claim is false -- but of
 extrapolative prediction, which is the situation a formulator is in.
 
-## 5. Public databases cannot support a pH claim
+## 5. The pH axis exists, and is buried under a 26x inflation
 
-*Source: `reports/coverage_audit.txt`*
+*Source: `reports/coverage_audit.txt`, `reports/salt_ph_overlap.json`*
 
 | | |
 |---|---|
-| DBAASP activity records retrieved | {n_records} |
-| Stating pH explicitly | **{n_explicit}** |
-| Stating ionic strength | **{n_salt}** |
-| Peptides measured at >1 explicitly stated pH | **0** |
+| DBAASP activity records | {n_records} |
+| Unique peptides | {n_peptides} |
+| Stating pH at all | **{n_explicit}** |
+| &nbsp;&nbsp;from the curator-entered `ph` field | **{n_structured}** |
+| &nbsp;&nbsp;parsed from a free-text note | {n_note} |
+| &nbsp;&nbsp;a tolerance range in a note | {n_note_rng} |
+| pH inferred from the medium name | {n_inferred} |
+| Stating NaCl (free text or structured) | {n_nacl} |
+| Stating ionic strength (`ionicStrength`) | **{n_ionic}** |
+| Stating both a curator pH and ionic strength | **{n_both}** |
+| Interquartile pH range (structured) | {ph_iqr} |
+| Verdict | **{verdict}** |
 
-Every explicitly stated pH is neutral broth (7.0 and 7.4). Restricted to
-stated values the corpus has no pH axis at all.
+An earlier version of this document said public databases cannot support a pH
+claim. That was wrong twice over, and both errors were ours.
 
-The audit originally returned MARGINAL, on 26 peptides said to vary in pH.
-That count included pH inferred from a medium name, which is a nominal number
-attached to a label rather than a measurement, so a peptide tested in two
-media appeared to vary in pH when nobody had measured it. The interquartile
-spread was inflated the same way, and both fed the verdict thresholds
-directly. `audit_ph_coverage` now counts explicit pH only and reports the
-inferred-inclusive figure beside it; the verdict is INSUFFICIENT.
+The first was a 242-peptide cache standing in for the database. The full pull
+is {n_records} records over {n_peptides} peptides.
 
-The distinction decides the project's direction, so it is worth stating
-plainly rather than as a footnote. MARGINAL recommends constraining the pH
-response and letting a model fit the residual. INSUFFICIENT says a supervised
-model cannot learn pH dependence from this corpus at all, and would instead
-learn peptide identity while reporting a flattering cross-validation score.
-Finding 6 below is that prediction coming true: R2 0.16 under honest grouping
-against 0.42 under a grouping that split the same peptide across folds.
+The second was reading free text while DBAASP's own fields went unread. Each
+activity record carries `ph`, `ionicStrength` and `saltType`. A note such as
+"Also with 0.008 mM ZnCl2, at pH 2 and 10" is a ROBUSTNESS annotation -- the
+same MIC was also obtained under those conditions -- attached to a measurement
+made in MHB near neutrality. Parsing it put 45 records at pH 2.0 and kept only
+the first of each list. Reading the structured field instead raises the
+explicit count and moves the interquartile range into the food-relevant band.
 
-The curated checkerboard literature is no better: **0 of 8 rows state a pH**,
-in a literature whose subject is peptide-acid interaction. Recovering pH from
-the acid dose gives a bracket of 2.45 to 7.00, too wide to fix even the sign
-of the speciation effect.
+**How many peptides vary in pH depends entirely on what is counted:**
 
-**This is a reportable finding.** "Public AMP databases record pH explicitly in
-well under one percent of entries and ionic strength in none" is the strongest
-available justification for a mechanistic rather than a fitted model.
+| Counting | Peptides at >1 pH |
+|---|---|
+| Medium-inferred values included | {multi_inf} |
+| Note tolerance ranges included | {multi_rng} |
+| Note-derived discrete values included | {multi_note} |
+| Curator-entered field only | **{multi_struct}** |
 
-## 6. What the corpus does support
+A 26-fold gap between the credulous count and the defensible one, each step
+attributable to a named mechanism. That is the reportable finding, and it is
+sharper than the original claim: the field's largest AMP database provides
+dedicated condition fields and leaves `ph` empty in roughly 99% of
+measurements, while medium-name mapping manufactures an apparent pH axis
+twenty-six times larger than the real one.
 
-*Source: `reports/cv_results.csv`, `data/processed/features_manifest.json`*
+**Ionic strength is rarer still.** {n_both} records state both a curator pH
+and an ionic strength. Within them, {salt_series} peptide-organism pairs vary
+in salt at FIXED pH and {ph_series} vary in pH at fixed salt. The salt series
+contain no organic acid, so they test peptide charge screening, not acid
+speciation.
 
-A peptide-only baseline, with no pH or speciation claim attached:
+The curated checkerboard literature remains worse: **0 of 12 rows state a
+pH**, including the six two-agent pairs extracted from Naimi 2022, whose
+methods name no assay medium at all. Recovering pH from the acid dose gives a
+bracket of 2.45 to 7.00, too wide to fix even the sign of the speciation
+effect.
+
+## 6. What the corpus supports, against what is attainable
+
+*Source: `reports/cv_results.csv`, `reports/train_summary.json`*
+
+A peptide-only baseline, no pH or speciation claim attached:
 
 | | |
 |---|---|
@@ -284,46 +372,138 @@ A peptide-only baseline, with no pH or speciation claim attached:
 | Unique organisms | {n_orgs} |
 | Best model | {best_model} |
 | RMSE (log10) | {best_rmse} |
-| R² | {best_r2} |
+| R² | **{best_r2}** |
+| Ceiling on R² from measurement reproducibility | **{r2_ceiling}** |
 
-Grouped by peptide-sequence cluster. Joint peptide-and-organism generalisation
-could **not** be tested: the design is fully crossed and collapses to a single
-connected component, which `train.py` reports rather than working around.
+Grouped by sequence-identity cluster at 80%. No test row shared a sequence
+with training data above that threshold.
 
-An earlier run gave R² 0.416 under a grouping that split the same peptide
-across folds. That number is a leak artefact and must not be quoted.
+**An R² without the ceiling beside it cannot be read.** Across {rep_pairs}
+peptide-organism pairs measured in more than one independent study, the median
+replicate SD is {rep_sd} log10 units and {rep_over}% of pairs disagree by more
+than one two-fold dilution step. That places a third of the total variance
+beyond any model and the ceiling at {r2_ceiling}.
+
+The progression as splits tighten is itself the result: R² 0.416 under a
+grouping that split the same peptide across folds, 0.1599 honest on the old
+1322-record corpus, {best_r2} under identity clustering at the present scale.
+Published AMP-activity models commonly report 0.5 to 0.8, usually on random
+splits containing near-duplicates.
+
+Permutation importance is dominated by the interfacial partitioning free
+energy, several times the next feature. Membrane-partitioning theory recovered
+from data under honest splits.
+
+This is 24 physicochemical descriptors with ridge and gradient boosting. A
+protein language model may do better; the claim is about this feature set
+under these splits, not about sequence being uninformative.
+
+## 7. The activity correction reproduces measured pKa
+
+*Source: `reports/pka_validation.json`*
+
+| | Corrected | Uncorrected |
+|---|---|---|
+| RMSE against tabulated experimental pKa | **{pka_rmse}** | {pka_rmse0} |
+
+{pka_n} ionization steps across 12 acids, charges 0 to -2, taken from
+published values at I = 0 and I = 0.1 M. The I = 0 column is the input and the
+I = 0.1 column the target; nothing is fitted. The correction removes
+{pka_removed} of the error, and the uncorrected error is positive at every
+step -- ignoring ionic strength always overestimates pKa, hence always
+overestimates the undissociated fraction.
+
+**This is the only empirical support for the acid-speciation half**, because
+no public corpus pairs organic acids with a stated pH and ionic strength.
+
+## 8. What the bias costs in days of shelf life
+
+*Source: `reports/shelf_life_impact.json`*
+
+Propagating the overestimate through a published Listeria gamma-concept model,
+where gamma_acid = 1 - [HA]/MIC_HAu:
+
+| | |
+|---|---|
+| Worst affected formulation | {shelf_name} |
+| [HA] overestimated by | {shelf_ha}% |
+| Predicted shelf life, corrected | {shelf_corr} d |
+| Predicted shelf life, naive | {shelf_naive} d |
+| Overestimate | **+{shelf_pct}%** |
+
+The direction is fail-dangerous: overestimating [HA] understates growth and
+overstates time-to-threshold, so a model built on thermodynamic pKa makes a
+product look safer than it is. A propagation through a published model, not a
+validation of it.
+
+## 9. Charge predicts the pH response where the peptide titrates
+
+*Source: `reports/ph_response_validation.json`*
+
+Net charge falls monotonically with pH for any sequence, so a direction test
+alone cannot separate the charge mechanism from any other pH-dependent one.
+Charge swing PER UNIT pH span can, because it depends on residue composition
+rather than the range tested:
+
+| Charge swing per pH unit | Median pH span | Clusters as predicted | p |
+|---|---|---|---|
+{strat_rows}
+
+pH span is flat across the bins, and smallest in the winning one, so agreement
+is not tracking the width of the pH range. Where the peptide titrates the
+prediction holds; where it barely titrates it is at chance. The gradient
+follows histidine content, whose pKa near 6.0 sits inside the tested window.
+
+Across all {resp_clusters} independent clusters the direction is at chance
+({resp_ok} as predicted, p = {resp_p}). That null is uninformative: the median
+predicted MIC change is {resp_ceiling} decades, about one two-fold dilution
+step, so half the series cannot resolve the effect they test. Nothing is
+fitted to these data.
 
 ---
 
 ## Status
 
-| Result | State |
+| Result | Rests on |
 |---|---|
-| Ionic-strength bias quantified | Done, validated |
-| Bias propagates invisibly into parameters | Done, on synthetic truth |
-| ML gains little from the correction | Done, negative result |
-| Mechanistic model extrapolates in pH | Done, on synthetic truth |
-| Databases lack pH and salt | Done, measured |
-| Peptide-only baseline | Done |
-| **Interaction parameters fitted to real data** | **Blocked: 3 of 12 rows** |
+| Ionic-strength bias quantified | Calculation |
+| Activity correction reproduces measured pKa | **Measurements** |
+| Bias costs days of predicted shelf life | Propagation through a published model |
+| Bias propagates invisibly into parameters | Synthetic ground truth |
+| ML gains little from the correction | Synthetic ground truth |
+| Mechanistic model extrapolates in pH | Synthetic ground truth |
+| Database pH and salt coverage | **Measurements** |
+| Charge predicts the pH response where resolvable | **Measurements** |
+| Peptide-only baseline against its ceiling | **Measurements** |
+| **Interaction parameters fitted to real data** | **Blocked: 7 of 12 rows** |
 | Manuscript | Not started |
 
-## The one remaining gap
+## What is still missing
 
-Results 2 and 4 rest on synthetic ground truth. That is the soft spot a
-reviewer will press. Closing it needs `data/external/checkerboard_literature.csv`
-filled out from **full text** -- single-agent MICs with units, the medium and
-its buffer, and the assay pH if stated anywhere in the methods.
+**Interaction parameters have never been fitted to real data.** Findings 2, 3
+and 4 rest on synthetic ground truth, and that is the soft spot a reviewer
+will press. `data/external/checkerboard_literature.csv` now holds 12 rows, 9
+two-agent, 7 with a recoverable pH -- up from 3 after Naimi 2022 was read in
+full -- against a threshold of 12.
 
-Naimi 2022 (Microbiology Spectrum, doi 10.1128/spectrum.00406-21) is the
-highest-yield target: a full checkerboard panel across four bacteriocins and
-two acids.
+Reaching 12 is not sufficient on its own. Every bracket spans pH 2.45 to 7.00,
+an undissociated fraction from 0.817 to essentially zero, so twelve bracketed
+rows would clear the guard and still constrain nothing. What is needed is rows
+that STATE a pH.
 
-Separately, and cheaply: measuring one acid against one organism at fixed pH
-across four ionic strengths would test the bias claim directly. If MIC_HA
-computed naively drifts upward with ionic strength while the corrected value
-stays flat, the central claim is validated against real measurements rather
-than simulation.
+The highest-value target is therefore J Food Prot 2016;79(12):2184-9,
+lysozyme with five organic acids against L. monocytogenes, which reports FICI
+together with the measured pH of acid-adjusted BHI. Its single-agent MICs are
+confirmed from the abstract; the FICI table was only partly legible from
+secondary sources and the combination column could not be assigned to an
+agent, so nothing was entered. Lysozyme is a 129-residue protein rather than
+an AMP, which is a scope decision as much as a data one.
+
+**Acid speciation has one empirical leg.** Finding 7 is the only measurement
+behind it, because no public corpus pairs organic acids with a stated pH and
+ionic strength. Measuring one acid against one organism at fixed pH across
+four ionic strengths would test the claim directly, and is cheap.
+
 """
 
     out = args.out or (R / "FINDINGS.md")

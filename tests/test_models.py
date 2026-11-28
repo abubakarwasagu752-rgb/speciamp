@@ -218,10 +218,32 @@ def test_leakage_report_detects_a_leaking_split():
 
 
 def test_leakage_report_clean_split():
+    """A clean split reports no leaking rows and does not invent a maximum.
+
+    max_identity is NaN when nothing reached the threshold: the exact value
+    below it is never computed, because only pairs whose composition bound
+    reaches the threshold are aligned. An earlier version substituted the
+    bound capped at the threshold and printed 0.800 for a split with nothing
+    above 0.5 -- a number it had not measured, sitting exactly on the line
+    that triggers the leakage warning. n_above_threshold is the exact figure
+    and is what the warning now uses.
+    """
     seqs = ["AAAACCCCGGGG", "WWWWYYYYFFFF"]
     rep = leakage_report(seqs, np.array([0]), np.array([1]), threshold=0.8)
-    assert rep["max_identity"] < 0.8
     assert rep["n_above_threshold"] == 0
+    assert np.isnan(rep["max_identity"])
+    assert rep["identities_exact"] is False
+    # The bound is always available and never under-states the truth.
+    assert rep["max_identity_bound"] >= 0.0
+
+
+def test_leakage_report_dirty_split_is_exact():
+    """Where a pair does cross the threshold, the maximum is a real figure."""
+    seqs = ["AAAACCCCGGGG", "AAAACCCCGGGG"]
+    rep = leakage_report(seqs, np.array([0]), np.array([1]), threshold=0.8)
+    assert rep["n_above_threshold"] == 1
+    assert rep["max_identity"] == 1.0
+    assert rep["identities_exact"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -810,3 +832,130 @@ def test_leakage_report_confirms_the_combined_split_is_clean():
         assert rep["n_above_threshold"] == 0, (
             f"leak: max identity {rep['max_identity']:.2f}"
         )
+
+
+def test_clustering_deduplicates_without_changing_the_partition():
+    """Distinct sequences are clustered once and the result mapped back.
+
+    Callers pass the per-row sequence column, so the input holds many repeats:
+    89337 rows against 12134 distinct sequences on the current corpus. Working
+    on the raw list is 4.0 billion pairs rather than 73.6 million and left a
+    training run sitting for 25 minutes before cross-validation began.
+
+    Identical sequences always share a cluster, so deduplicating cannot change
+    the partition. Cluster NUMBERING may differ, because np.unique sorts, and
+    group labels are arbitrary to GroupKFold -- so this compares partitions.
+    """
+    base = ["KWKLFKKIGAVLKVL", "KWKLFKKIGAVLKVM", "ACDEFGHIKL", "ACDEFGHIKL"]
+    repeated = base * 7
+
+    def partition(labels):
+        seen: dict[int, int] = {}
+        return [seen.setdefault(int(v), len(seen)) for v in labels]
+
+    once = partition(cluster_sequences(base, threshold=0.8))
+    many = partition(cluster_sequences(repeated, threshold=0.8))
+    assert many == once * 7
+    # The two near-identical peptides merge; the pair of exact duplicates is
+    # one cluster, so four entries give two clusters.
+    assert len(set(once)) == 2
+
+
+def test_empty_sequences_are_not_deduplicated():
+    """Two blank sequences are two unknown polymers, not one molecule.
+
+    Deduplication would collapse them, under-splitting the folds and leaking
+    exactly where this function exists to prevent it. An empty sequence means
+    a declared-group polymer such as epsilon-poly-L-lysine, and identity is
+    undefined between two of them.
+    """
+    labels = cluster_sequences(["", "", "", "ACDEF"], threshold=0.8)
+    assert len(set(labels)) == 4
+    labels = cluster_sequences(["", "ACDEF", "", "ACDEF"], threshold=0.8)
+    assert len(set(labels)) == 3, "blanks separate, the real duplicates merge"
+
+
+def test_leakage_report_is_exact_after_the_speedups():
+    """Deduplication, the composition bound and branch-and-bound must not
+    change any figure leakage_report returns.
+
+    Naively this compares every test ROW against every train ROW: about
+    17900 x 71500 = 1.28 billion alignments per fold on the current corpus,
+    five folds, per model, which does not finish. The three optimisations are
+    all exact, and the per-row statistics are preserved by weighting the
+    deduplicated test sequences by their multiplicity.
+    """
+    import numpy as np
+
+    from speciamp.models.splits import leakage_report, normalised_identity
+
+    def brute(seqs, tr, te, thr=0.8):
+        trs = [seqs[i] for i in tr if seqs[i]]
+        tes = [seqs[i] for i in te if seqs[i]]
+        if not trs or not tes:
+            return {"max_identity": 0.0, "mean_max_identity": 0.0,
+                    "n_above_threshold": 0, "n_test_sequences": 0}
+        a = np.asarray([max(normalised_identity(t, s) for s in trs) for t in tes])
+        return {"max_identity": float(a.max()),
+                "mean_max_identity": float(a.mean()),
+                "n_above_threshold": int((a >= thr).sum()),
+                "n_test_sequences": len(tes)}
+
+    import random
+
+    rng = random.Random(7)
+    aa = "ACDEFGHIKLMNPQRSTVWY"
+    for _ in range(12):
+        seqs = []
+        for _ in range(rng.randint(6, 28)):
+            length = rng.randint(5, 18)
+            s = "".join(rng.choice(aa) for _ in range(length))
+            seqs.append(s)
+            if rng.random() < 0.5:
+                seqs.append(s)                      # exact duplicate
+            if rng.random() < 0.4:                  # single substitution
+                m = list(s)
+                m[rng.randrange(length)] = rng.choice(aa)
+                seqs.append("".join(m))
+        if rng.random() < 0.3:
+            seqs.append("")
+        idx = list(range(len(seqs)))
+        rng.shuffle(idx)
+        cut = max(1, len(seqs) // 3)
+        te, tr = np.array(idx[:cut]), np.array(idx[cut:])
+        got, want = leakage_report(seqs, tr, te), brute(seqs, tr, te)
+        # n_above_threshold is exact unconditionally.
+        assert got["n_above_threshold"] == want["n_above_threshold"]
+        assert got["n_test_sequences"] == want["n_test_sequences"]
+        if want["max_identity"] >= 0.8:
+            # At or above the threshold the maximum is computed exactly.
+            assert abs(float(got["max_identity"]) - want["max_identity"]) < 1e-9
+            if got["identities_exact"]:
+                # The mean is only reported when every row was aligned; it is
+                # NaN otherwise, rather than the mean of the leaking subset
+                # under a name promising the mean of all rows.
+                assert abs(float(got["mean_max_identity"])
+                           - want["mean_max_identity"]) < 1e-9
+            else:
+                assert np.isnan(got["mean_max_identity"])
+        else:
+            # Below it, nothing was aligned and nothing is claimed.
+            assert np.isnan(got["max_identity"])
+        # The composition bound must never under-state the true maximum, or
+        # the detector could hide a leak instead of false-alarming.
+        assert got["max_identity_bound"] >= want["max_identity"] - 1e-9
+
+
+def test_leakage_report_counts_rows_not_distinct_sequences():
+    """Deduplication must not turn per-row statistics into per-sequence ones."""
+    import numpy as np
+
+    from speciamp.models.splits import leakage_report
+
+    seqs = ["ACDEFGHIKL"] * 9 + ["WWWWWWWWWW"] + ["ACDEFGHIKL"]
+    tr = np.array([10])                 # one training row, identical sequence
+    te = np.arange(10)                  # nine identical, one unrelated
+    rep = leakage_report(seqs, tr, te)
+    assert rep["n_test_sequences"] == 10
+    assert rep["max_identity"] == 1.0
+    assert rep["n_above_threshold"] == 9, "nine ROWS leak, not one sequence"

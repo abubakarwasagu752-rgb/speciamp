@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -70,15 +71,86 @@ def cluster_sequences(
     Empty sequences (declared-group polymers such as epsilon-polylysine) each
     get their own cluster, since identity is undefined for them.
     """
+    # Cluster the DISTINCT sequences only, then map back. Callers pass the
+    # per-row sequence column, so on the current corpus that is 89337 entries
+    # against 12134 distinct ones: 4.0 billion pairs rather than 73.6 million,
+    # a 54-fold difference, and the reason a training run sat for 25 minutes
+    # without reaching cross-validation. Identical sequences always share a
+    # cluster, so deduplicating cannot change the result.
+    seq_list = [s if s else "" for s in sequences]
+    filled = [i for i, s in enumerate(seq_list) if s]
+    out = np.empty(len(seq_list), dtype=np.int64)
+
+    if filled:
+        vals = np.asarray([seq_list[i] for i in filled], dtype=object)
+        uniq, inverse = np.unique(vals, return_inverse=True)
+        lab = np.asarray(_cluster_distinct(tuple(uniq), threshold))[inverse]
+        out[filled] = lab
+        next_label = int(lab.max()) + 1 if len(lab) else 0
+    else:
+        next_label = 0
+
+    # Empty sequences are NOT deduplicated. An empty string means the peptide
+    # is a declared-group polymer such as epsilon-poly-L-lysine, not that two
+    # such entries are the same molecule, and identity is undefined for them.
+    # Collapsing them into one cluster would under-split and leak, which is
+    # the opposite of what this function is for.
+    for i, s in enumerate(seq_list):
+        if not s:
+            out[i] = next_label
+            next_label += 1
+    return out
+
+
+@lru_cache(maxsize=8)
+def _cluster_distinct(sequences: tuple[str, ...], threshold: float) -> tuple[int, ...]:
+    """Single-linkage clustering over DISTINCT sequences.
+
+    Cached because train.py asks for the grouping more than once per run --
+    peptide_cluster_groups directly, again inside combined_groups, and again
+    for the component count -- and the computation is the expensive part of
+    the whole script.
+    """
     n = len(sequences)
     labels = np.arange(n)
+
+    # An exact prefilter, because the pairwise loop is O(n^2) and n is now
+    # large: 12134 unique sequences is 73.6 million pairs, each running a
+    # sliding-window alignment, which takes hours in Python. On the original
+    # 175-sequence corpus the same code was instantaneous.
+    #
+    # The bound: an ungapped alignment can match a residue only where both
+    # sequences contain it, so the number of matches is at most
+    # sum_r min(count_a[r], count_b[r]). If that composition overlap is below
+    # threshold * len(shorter), identity cannot reach the threshold. The test
+    # is necessary, not sufficient, so it only ever skips pairs that the full
+    # comparison would have rejected: the clustering is unchanged.
+    alphabet = sorted({c for s in sequences if s for c in s})
+    index = {c: k for k, c in enumerate(alphabet)}
+    counts = np.zeros((n, len(alphabet)), dtype=np.int32)
+    lengths = np.zeros(n, dtype=np.int32)
+    for i, s in enumerate(sequences):
+        if not s:
+            continue
+        lengths[i] = len(s)
+        for c in s:
+            k = index.get(c)
+            if k is not None:
+                counts[i, k] += 1
 
     for i in range(n):
         if not sequences[i]:
             continue
-        for j in range(i + 1, n):
-            if not sequences[j]:
-                continue
+        j0 = i + 1
+        if j0 >= n:
+            break
+        # Vectorised overlap of i against every later sequence at once.
+        overlap = np.minimum(counts[i], counts[j0:]).sum(axis=1)
+        shorter = np.minimum(lengths[i], lengths[j0:])
+        candidates = np.nonzero((shorter > 0) &
+                                (overlap >= threshold * shorter))[0] + j0
+        for j in candidates:
+            j = int(j)
             if labels[i] == labels[j]:
                 continue
             if normalised_identity(sequences[i], sequences[j]) >= threshold:
@@ -87,7 +159,7 @@ def cluster_sequences(
 
     # Compact labels to 0..k-1
     _, compact = np.unique(labels, return_inverse=True)
-    return compact
+    return tuple(int(x) for x in compact)
 
 
 # ---------------------------------------------------------------------------
@@ -269,13 +341,107 @@ def leakage_report(
     if not train_seqs or not test_seqs:
         return {"max_identity": 0.0, "mean_max_identity": 0.0, "n_above_threshold": 0}
 
-    nearest = []
-    for t in test_seqs:
-        nearest.append(max(normalised_identity(t, s) for s in train_seqs))
-    nearest_arr = np.asarray(nearest)
+    # Naively this is every test row against every train row: on the current
+    # corpus about 17900 x 71500 = 1.28 billion alignments per fold, five
+    # folds, per model. Three things make it tractable, none of which changes
+    # the answer.
+    #
+    # 1. Deduplicate both sides. Identical sequences have identical nearest
+    #    neighbours. Test multiplicities are kept as weights so that
+    #    mean_max_identity and n_above_threshold stay per-ROW, as before.
+    # 2. Bound by composition. An ungapped alignment matches only residues
+    #    both sequences hold, so identity <= sum_r min(count_t, count_s) /
+    #    len(shorter). The bound is computed for all train sequences at once.
+    # 3. Branch and bound. Only the maximum is wanted, so evaluate candidates
+    #    in descending order of bound and stop as soon as the bound cannot
+    #    beat the best identity found. An exact match ends the search at once.
+    uniq_test, test_counts = np.unique(np.asarray(test_seqs, dtype=object),
+                                       return_counts=True)
+    uniq_train = np.unique(np.asarray(train_seqs, dtype=object))
+    train_set = set(uniq_train.tolist())
+
+    alphabet = sorted({c for s in uniq_train for c in s} |
+                      {c for s in uniq_test for c in s})
+    index = {c: k for k, c in enumerate(alphabet)}
+
+    def _counts(seqs) -> tuple[np.ndarray, np.ndarray]:
+        m = np.zeros((len(seqs), len(alphabet)), dtype=np.int32)
+        lens = np.zeros(len(seqs), dtype=np.int32)
+        for i, s in enumerate(seqs):
+            lens[i] = len(s)
+            for c in s:
+                m[i, index[c]] += 1
+        return m, lens
+
+    tr_counts, tr_lens = _counts(uniq_train)
+    te_counts, te_lens = _counts(uniq_test)
+
+    # Only pairs whose composition bound reaches the threshold can possibly
+    # reach it, so only those are aligned. On an honest split almost none do
+    # and the work collapses to the vectorised bound.
+    #
+    # This replaces a branch-and-bound version that was fast only when it
+    # found a near-identical match and could stop. Under GroupKFold the true
+    # maximum is LOW by design, nothing beats the running best early, and it
+    # scanned nearly every candidate: the better the split, the slower the
+    # check. Benchmarking it on a random row split, where every test sequence
+    # had a duplicate in train, hid that completely.
+    nearest_u = np.zeros(len(uniq_test), dtype=float)
+    bound_u = np.zeros(len(uniq_test), dtype=float)
+    exact_u = np.zeros(len(uniq_test), dtype=bool)
+    for i, tseq in enumerate(uniq_test):
+        if tseq in train_set:
+            nearest_u[i] = bound_u[i] = 1.0
+            exact_u[i] = True
+            continue
+        shorter = np.minimum(te_lens[i], tr_lens)
+        overlap = np.minimum(te_counts[i], tr_counts).sum(axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            bound = np.where(shorter > 0, overlap / np.maximum(shorter, 1), 0.0)
+        bound_u[i] = float(bound.max()) if len(bound) else 0.0
+        candidates = np.nonzero(bound >= threshold)[0]
+        best = 0.0
+        for j in candidates:
+            v = normalised_identity(tseq, uniq_train[int(j)])
+            if v > best:
+                best = v
+                if best >= 1.0:
+                    break
+        nearest_u[i] = best
+        exact_u[i] = best >= threshold
+
+    # Where no candidate reached the threshold the true nearest identity was
+    # never computed, so it is reported as NaN rather than invented. An
+    # earlier version substituted the composition bound capped at the
+    # threshold, which printed "0.800" for a split that in fact had nothing
+    # above 0.5 -- a number the function had not measured, sitting exactly on
+    # the line that triggers the leakage warning.
+    #
+    # n_above_threshold is exact either way, and that is the figure the
+    # diagnostic exists to produce: a pair can only exceed the threshold if
+    # its composition bound does, and every such pair was aligned.
+    reported_u = np.where(exact_u, nearest_u, np.nan)
+    nearest_arr = np.repeat(reported_u, test_counts)
+    above_arr = np.repeat(nearest_u >= threshold, test_counts)
+    all_exact = bool(exact_u.all())
+    bound_arr = np.repeat(bound_u, test_counts)
     return {
-        "max_identity": float(nearest_arr.max()),
-        "mean_max_identity": float(nearest_arr.mean()),
-        "n_above_threshold": int((nearest_arr >= threshold).sum()),
+        # NaN when nothing reached the threshold: the exact maximum below it
+        # was not computed and is not needed. Read n_above_threshold.
+        "max_identity": (float(np.nanmax(nearest_arr))
+                         if np.isfinite(nearest_arr).any() else float("nan")),
+        # NaN unless EVERY row's nearest identity was actually computed.
+        # Averaging only the rows that crossed the threshold would report the
+        # mean of the leaking subset under a name that promises the mean of
+        # all of them.
+        "mean_max_identity": (float(nearest_arr.mean()) if all_exact
+                              else float("nan")),
+        # Exact. Only pairs whose composition bound reaches the threshold can
+        # reach it, and all of those were aligned.
+        "n_above_threshold": int(above_arr.sum()),
         "n_test_sequences": len(test_seqs),
+        # A true upper bound on the nearest-neighbour identity, from residue
+        # composition alone. Cheap, always computed, never under-states.
+        "max_identity_bound": float(bound_arr.max()) if len(bound_arr) else 0.0,
+        "identities_exact": all_exact,
     }

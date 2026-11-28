@@ -133,6 +133,9 @@ class CVResult:
     spearman: float
     fold_rmse: list[float] = field(default_factory=list)
     max_train_test_identity: float = float("nan")
+    #: Test rows whose nearest training sequence is at or above the
+    #: clustering threshold. Exact, and the figure the leakage warning uses.
+    n_leaking_rows: int = 0
     predictions: pd.DataFrame | None = field(default=None, repr=False)
 
     @property
@@ -153,6 +156,7 @@ class CVResult:
             "Spearman": round(self.spearman, 4),
             "at_dilution_floor": self.at_measurement_floor,
             "max_leak_identity": round(self.max_train_test_identity, 3),
+            "n_leaking_rows": self.n_leaking_rows,
             # Per-fold errors, kept so that two feature sets can be compared
             # as a PAIRED test across identical folds rather than by eyeballing
             # the difference of two aggregate numbers.
@@ -191,6 +195,7 @@ def cross_validate(
     oof = np.full(len(yv), np.nan)
     fold_rmse: list[float] = []
     max_identity = 0.0
+    n_leaking = 0
 
     for train_idx, test_idx in splitter.split(groups):
         est = build_estimator(model, seed=seed, n_jobs=n_jobs, **model_kw)
@@ -203,7 +208,10 @@ def cross_validate(
 
         if sequences is not None:
             rep = leakage_report(sequences, train_idx, test_idx)
-            max_identity = max(max_identity, float(rep["max_identity"]))
+            v = float(rep["max_identity"])
+            if np.isfinite(v):
+                max_identity = max(max_identity, v)
+            n_leaking += int(rep["n_above_threshold"])
 
     mask = ~np.isnan(oof)
     rho = float(spearmanr(yv[mask], oof[mask]).statistic) if mask.sum() > 2 else np.nan
@@ -219,7 +227,10 @@ def cross_validate(
         r2=float(r2_score(yv[mask], oof[mask])),
         spearman=rho,
         fold_rmse=fold_rmse,
-        max_train_test_identity=max_identity if sequences is not None else float("nan"),
+        max_train_test_identity=(max_identity if (sequences is not None
+                                                  and max_identity > 0)
+                                 else float("nan")),
+        n_leaking_rows=n_leaking,
         predictions=pd.DataFrame({"y_true": yv[mask], "y_pred": oof[mask]}),
     )
 
@@ -363,10 +374,16 @@ def interpret_ablation(table: pd.DataFrame) -> str:
                 "gains cannot be verified against this data."
             )
 
-    leak = table["max_leak_identity"].dropna() if "max_leak_identity" in table else []
-    if len(leak) and leak.max() > 0.8:
-        lines += ["", f"WARNING: maximum train/test sequence identity "
-                      f"{leak.max():.2f} exceeds the clustering threshold. "
+    # Judge leakage on the COUNT of leaking test rows, which leakage_report
+    # computes exactly, not on max_leak_identity. That column is NaN whenever
+    # nothing crossed the threshold, because the exact maximum below it is
+    # never computed and must not be invented.
+    if "n_leaking_rows" in table and table["n_leaking_rows"].fillna(0).max() > 0:
+        worst = int(table["n_leaking_rows"].fillna(0).max())
+        leak = table["max_leak_identity"].dropna() if "max_leak_identity" in table else []
+        detail = f" (maximum identity {leak.max():.2f})" if len(leak) else ""
+        lines += ["", f"WARNING: {worst} test row(s) share a sequence with "
+                      f"training data above the clustering threshold{detail}. "
                       "The splits are leaking and these scores are optimistic."]
     return "\n".join(lines)
 

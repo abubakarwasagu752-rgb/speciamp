@@ -77,6 +77,12 @@ def main() -> int:
     ap.add_argument("--checkpoint-dir", default=None)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--data-root", default=None)
+    ap.add_argument("--keep-inferred-ph-feature", action="store_true",
+                    help="keep pH and pH_surface as model features even when "
+                         "most rows carry a medium-inferred pH. Not "
+                         "recommended: a nominal pH attached to a medium name "
+                         "is a relabelling of that medium, so the model can "
+                         "learn assay protocol and call it pH dependence")
     args = ap.parse_args()
 
     root = Path(args.data_root or os.environ.get("SPECIAMP_DATA", REPO_ROOT))
@@ -85,6 +91,29 @@ def main() -> int:
     reports.mkdir(parents=True, exist_ok=True)
 
     df = _load(processed)
+
+    # A pH that was inferred from the medium name is not a measurement; it is
+    # one nominal number per medium. Left in the feature matrix it lets the
+    # model learn medium identity, which tracks organism, laboratory and
+    # protocol, and report the result as pH dependence. That is precisely the
+    # failure the coverage audit exists to prevent, arriving by a side door.
+    PH_FEATURES = ("pH", "pH_surface")
+    dropped_ph: list[str] = []
+    if "ph_source" in df.columns and not args.keep_inferred_ph_feature:
+        frac = float((df["ph_source"] == "medium_inferred").mean())
+        if frac > 0.5:
+            dropped_ph = [c for c in PH_FEATURES if c in df.columns]
+            if dropped_ph:
+                log.warning("")
+                log.warning("%.1f%% of rows carry a medium-inferred pH, so "
+                            "%s are dropped from", 100 * frac,
+                            " and ".join(dropped_ph))
+                log.warning("the feature set. Those values are nominal per "
+                            "medium, and a model given them can learn the "
+                            "medium rather than the chemistry.")
+                log.warning("Pass --keep-inferred-ph-feature to override.")
+                log.warning("")
+                df = df.drop(columns=dropped_ph)
     log.info("loaded %d rows, %d columns", *df.shape)
 
     if args.target not in df.columns:
@@ -168,6 +197,51 @@ def main() -> int:
         print("\n" + table.to_string(index=False))
         results["cv"] = rows
 
+    # --- how much variance could ANY model reach? -------------------------
+    # An R2 reported without a reproducibility ceiling beside it is
+    # uninterpretable. The same peptide against the same organism, measured in
+    # different studies, disagrees; that disagreement is irreducible and caps
+    # what any model can explain.
+    if {"sequence", "target_species"} <= set(df.columns):
+        rep = df.groupby(["sequence", "target_species"])["log10_mic_mg_L"].agg(
+            ["count", "std", "min", "max"])
+        rep = rep[rep["count"] >= 2]
+        if len(rep) >= 30:
+            total_var = float(df["log10_mic_mg_L"].var())
+            noise_var = float((rep["std"] ** 2).mean())
+            ceiling = 1.0 - noise_var / total_var if total_var > 0 else float("nan")
+            spread = (rep["max"] - rep["min"])
+            over = float((spread > DILUTION_FLOOR).mean())
+            log.info("")
+            log.info("MEASUREMENT CEILING")
+            log.info("  %d peptide x organism pairs measured more than once "
+                     "(%d rows)", len(rep), int(rep["count"].sum()))
+            log.info("  median replicate SD    %.3f log10 units",
+                     float(rep["std"].median()))
+            log.info("  median replicate range %.3f  (one dilution step "
+                     "= %.3f)", float(spread.median()), DILUTION_FLOOR)
+            log.info("  pairs disagreeing by more than one step: %.0f%%",
+                     100 * over)
+            log.info("  irreducible variance   %.0f%% of total",
+                     100 * noise_var / total_var)
+            log.info("  CEILING ON R2          %.3f", ceiling)
+            cv_rows = results.get("cv") or []
+            best = max((float(r.get("R2", float("nan"))) for r in cv_rows),
+                       default=float("nan")) if cv_rows else float("nan")
+            if np.isfinite(best) and ceiling > 0:
+                log.info("  best model reached     %.3f  (%.0f%% of the "
+                         "ceiling)", best, 100 * best / ceiling)
+            log.info("")
+            results["measurement_ceiling"] = {
+                "n_repeated_pairs": int(len(rep)),
+                "n_rows": int(rep["count"].sum()),
+                "median_replicate_sd": float(rep["std"].median()),
+                "median_replicate_range": float(spread.median()),
+                "frac_above_one_dilution": over,
+                "irreducible_variance_frac": float(noise_var / total_var),
+                "r2_ceiling": float(ceiling),
+            }
+
     if args.importance:
         feats = [f for f in ALL_FEATURES if f in df.columns]
         imp = feature_importance(df, y, groups, feats, model=models[-1],
@@ -178,6 +252,7 @@ def main() -> int:
 
     (reports / "train_summary.json").write_text(
         json.dumps({
+            "dropped_ph_features": dropped_ph,
             "models": models, "grouping": args.grouping,
             "n_groups": int(n_groups), "n_splits": args.n_splits,
             "seed": args.seed, "n_obs": int(len(df)),
