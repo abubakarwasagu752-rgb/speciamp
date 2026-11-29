@@ -71,3 +71,22 @@ figures_submission/*.tiff
 *.bundle
 *.bundle.*.bak
 *.tar.gz
+
+# Anything staged into the repository directory by accident. A Downloads
+# folder was once copied inside the working tree and `git add -A` swept 230
+# files into a public repository. tests/test_repo_hygiene.py is the real
+# guard; these rules are the first line.
+Downloads/
+downloads/
+Desktop/
+Documents/
+*.tgz
+*.zip
+*.7z
+*.rar
+*.dmg
+*.exe
+*.msi
+*.iso
+*.bin
+apply_update*.sh
