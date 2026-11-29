@@ -21,10 +21,13 @@ import json
 import logging
 import re
 import sys
+import textwrap
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from speciamp.report import interval, pct, pval, sig  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("summary")
@@ -52,6 +55,61 @@ def grab(text: str | None, pattern: str, group: int = 1) -> str:
         return MISSING
     m = re.search(pattern, text)
     return m.group(group).strip() if m else MISSING
+
+
+def reflow(md: str, width: int = 78) -> str:
+    """Re-wrap prose paragraphs, leaving structure untouched.
+
+    The document is a template with values substituted into hand-wrapped
+    lines, so a number that is one character longer than the one the author
+    had in mind pushes a line past the column everything else keeps to. That
+    produced a 97-character line and then an 83-character one, each found by
+    eye after the fact. Wrapping once at the end removes the class of defect
+    rather than its instances.
+
+    Tables, fenced code, headings, block quotes and blank lines pass through
+    exactly as written: re-wrapping a table row would destroy it. List items
+    are wrapped with a hanging indent so the marker stays on its own column.
+    """
+    lines = md.split("\n")
+    out: list[str] = []
+    para: list[str] = []
+    fenced = False
+
+    def flush() -> None:
+        if para:
+            out.extend(textwrap.fill(" ".join(para), width=width).split("\n"))
+            para.clear()
+
+    list_item = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+)(.*)$")
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            flush()
+            fenced = not fenced
+            out.append(line)
+            continue
+        if fenced:
+            out.append(line)
+            continue
+        stripped = line.strip()
+        if (not stripped or stripped.startswith(("#", "|", ">", "---"))
+                or line[:1].isspace() and "|" in line):
+            flush()
+            out.append(line)
+            continue
+        m = list_item.match(line)
+        if m:
+            flush()
+            marker, rest = m.group(1), m.group(2)
+            wrapped = textwrap.fill(
+                rest, width=width,
+                initial_indent=marker,
+                subsequent_indent=" " * len(marker))
+            out.extend(wrapped.split("\n"))
+            continue
+        para.append(stripped)
+    flush()
+    return "\n".join(out)
 
 
 def main() -> int:
@@ -84,8 +142,8 @@ def main() -> int:
     if activity:
         e2, e3 = activity.get("E2_ml", {}), activity.get("E3_mechanistic", {})
         e1 = activity.get("E1_null", {})
-        null_delta = f"{e1.get('delta', float('nan')):+.4f}"
-        corr_r = f"{e2.get('correlation_corrected_vs_naive', float('nan')):.4f}"
+        null_delta = sig(e1.get("delta", float("nan")), 2)
+        corr_r = sig(e2.get("correlation_corrected_vs_naive", float("nan")), 3)
         rel_diff = f"{e2.get('mean_relative_difference_pct', float('nan')):.0f}"
         interp = e2.get("interpolation", {})
         extrap_ml = e2.get("extrapolation", {})
@@ -93,17 +151,40 @@ def main() -> int:
                        / max(interp.get("naive", 1), 1e-9))
         extrap_gain = (100 * e2.get("extrapolation_delta", 0)
                        / max(extrap_ml.get("naive", 1), 1e-9))
-        r2_corr = f"{e3.get('r2_corrected', float('nan')):.4f}"
-        r2_naive = f"{e3.get('r2_naive', float('nan')):.4f}"
+        r2_corr = sig(e3.get("r2_corrected", float("nan")), 3)
+        r2_naive = sig(e3.get("r2_naive", float("nan")), 3)
         params = e3.get("parameters", {}).get("gamma_syn", {})
         g_true = params.get("true", float("nan"))
-        g_corr = params.get("corrected", float("nan"))
-        g_naive = params.get("naive", float("nan"))
-        syn_bias = f"{e3.get('synergy_strength_pct_bias_naive', float('nan')):+.1f}"
+        # The direction is stated by the verb in the sentence below, so the
+        # magnitude goes in unsigned; "understates by -16%" reads as a
+        # double negative and inverts the claim on a careless read.
+        syn_bias = pct(abs(e3.get("synergy_strength_pct_bias_naive", float("nan"))))
+
+        def _est(d, point_key, ci_key):
+            """Estimate and interval at one precision, set by the width."""
+            v = d.get(ci_key)
+            if isinstance(v, (list, tuple)) and len(v) == 2:
+                return interval(d.get(point_key), v[0], v[1])
+            return sig(d.get(point_key), 3)
+
+        g_corr_txt = _est(params, "corrected", "corrected_ci95")
+        g_naive_txt = _est(params, "naive", "naive_ci95")
+        ant = e3.get("parameters", {}).get("gamma_ant", {})
+        a_true = ant.get("true", float("nan"))
+        a_corr_txt = _est(ant, "corrected", "corrected_ci95")
+        a_naive_txt = _est(ant, "naive", "naive_ci95")
+        excl = [k for k in ("gamma_syn", "gamma_ant")
+                if e3.get("parameters", {}).get(k, {}).get("naive_ci_excludes_truth")]
+        n_obs_e3 = e3.get("n_obs", MISSING)
+        dof_e3 = e3.get("residual_dof", MISSING)
     else:
         null_delta = corr_r = rel_diff = r2_corr = r2_naive = syn_bias = MISSING
         interp_gain = extrap_gain = float("nan")
-        g_true = g_corr = g_naive = float("nan")
+        g_true = float("nan")
+        a_true = float("nan")
+        g_corr_txt = g_naive_txt = a_corr_txt = a_naive_txt = MISSING
+        excl = []
+        n_obs_e3 = dof_e3 = MISSING
 
     # ---- pH extrapolation ------------------------------------------------
     if extrap:
@@ -154,24 +235,26 @@ def main() -> int:
             if not isinstance(v, dict) or k not in v:
                 return MISSING
             v = v[k]
-        return fmt.format(v) if v is not None else MISSING
+        if v is None:
+            return MISSING
+        return fmt(v) if callable(fmt) else fmt.format(v)
 
     pka_n = _g(pka, "n")
-    pka_rmse = _g(pka, "rmse_corrected", fmt="{:.4f}")
-    pka_rmse0 = _g(pka, "rmse_uncorrected", fmt="{:.4f}")
-    pka_removed = _g(pka, "fraction_error_removed", fmt="{:.1%}")
+    pka_rmse = _g(pka, "rmse_corrected", fmt=sig)
+    pka_rmse0 = _g(pka, "rmse_uncorrected", fmt=sig)
+    pka_removed = _g(pka, "fraction_error_removed", fmt=lambda v: pct(100 * v))
     salt_series = _g(overlap, "pairs_salt_series_fixed_ph")
     ph_series = _g(overlap, "pairs_ph_series_fixed_salt")
     resp_clusters = _g(phresp, "n_clusters")
     resp_ok = _g(phresp, "n_as_predicted")
-    resp_p = _g(phresp, "binomial_p_one_sided", fmt="{:.4f}")
-    resp_ceiling = _g(phresp, "median_predicted_dlog10_mic", fmt="{:.3f}")
+    resp_p = _g(phresp, "binomial_p_one_sided", fmt=pval)
+    resp_ceiling = _g(phresp, "median_predicted_dlog10_mic", fmt=sig)
 
     strat = (phresp or {}).get("stratified_by_titration") or []
     strat_rows = "\n".join(
         f"| {s['bin']} | {s['per_unit_min']:.2f}-{s['per_unit_max']:.2f} | "
         f"{s['median_ph_span']:.2f} | {s['n_as_predicted']}/{s['n_clusters']} | "
-        f"{s['p']:.4f} |" for s in strat) or f"| {MISSING} | | | | |"
+        f"{pval(s['p'])} |" for s in strat) or f"| {MISSING} | | | | |"
 
     shelf_rows = (shelf or {}).get("products") or []
     grows = [r for r in shelf_rows
@@ -183,12 +266,13 @@ def main() -> int:
     shelf_corr = f"{worst['days_corrected']:.1f}" if worst else MISSING
     shelf_naive = f"{worst['days_naive']:.1f}" if worst else MISSING
     shelf_pct = f"{worst['pct_overestimated']:.0f}" if worst else MISSING
-    shelf_ha = f"{worst['overestimate_pct']:.1f}" if worst else MISSING
+    shelf_ha = pct(worst["overestimate_pct"]) if worst else MISSING
 
     ceiling = read_json(R / "train_summary.json") or {}
     mc = ceiling.get("measurement_ceiling") or {}
-    r2_ceiling = f"{mc['r2_ceiling']:.3f}" if "r2_ceiling" in mc else MISSING
-    rep_sd = f"{mc['median_replicate_sd']:.3f}" if "median_replicate_sd" in mc else MISSING
+    r2_ceiling = sig(mc["r2_ceiling"], 2) if "r2_ceiling" in mc else MISSING
+    rep_sd = (sig(mc["median_replicate_sd"], 2)
+              if "median_replicate_sd" in mc else MISSING)
     rep_over = (f"{100*mc['frac_above_one_dilution']:.0f}"
                 if "frac_above_one_dilution" in mc else MISSING)
     rep_pairs = mc.get("n_repeated_pairs", MISSING)
@@ -202,12 +286,52 @@ def main() -> int:
             i_r2, i_rmse, i_m = (hdr.index("R2"), hdr.index("RMSE_log10"),
                                  hdr.index("model"))
             best = max(rows, key=lambda r: float(r[i_r2]))
-            best_r2, best_rmse = best[i_r2], best[i_rmse]
+            # Straight from the CV csv, so still at the optimiser's
+            # precision until it goes through the significant-figure rule.
+            best_r2 = sig(float(best[i_r2]), 2)
+            best_rmse = sig(float(best[i_rmse]), 2)
             best_model = best[i_m]
         except (ValueError, IndexError):
             best_model = MISSING
     else:
         best_model = MISSING
+
+    # Derived display strings, so the precision rule lives in one place.
+    mech_out_s = sig(mech_out, 2)
+    mech_deg_s = sig(mech_deg, 2)
+    best_ml_s = sig(best_ml, 2)
+    ml_deg_lo, ml_deg_hi = sig(min(ml_degs), 2), sig(max(ml_degs), 2)
+    # Built and wrapped here rather than interpolated into the template:
+    # substituting a variable-length list into a hand-wrapped paragraph
+    # leaves lines running past the column the rest of the document keeps to.
+    def _join(items):
+        items = [f"`{i}`" for i in items]
+        if len(items) == 1:
+            return items[0]
+        if len(items) == 2:
+            return f"both {items[0]} and {items[1]}"
+        return ", ".join(items[:-1]) + f" and {items[-1]}"
+
+    if excl:
+        _sharp = (
+            "**The sharper statement is the interval, not the bias.** The "
+            f"naive fit's 95% interval EXCLUDES the generating value for "
+            f"{_join(excl)}, while the corrected fit covers it. The naive "
+            "parameters are not merely shifted; they are inconsistent with "
+            "the values that produced the data. A study using the standard "
+            "calculation would conclude the peptide-acid interaction is "
+            "weaker than it is, and would have no diagnostic telling it "
+            "otherwise."
+        )
+        if len(excl) > 1:
+            _sharp = _sharp.replace("covers it.", "covers them.")
+    else:
+        _sharp = (
+            "Both naive intervals still cover the generating value, so on "
+            "this run the bias is within the uncertainty and should not be "
+            "reported as a demonstrated inconsistency."
+        )
+    sharper = textwrap.fill(_sharp, width=78)
 
     n_retained = manifest.get("n_retained", MISSING) if manifest else MISSING
     n_seqs = manifest.get("n_unique_sequences", MISSING) if manifest else MISSING
@@ -253,12 +377,17 @@ against the same synthetic ground truth:
 | | Corrected | Naive |
 |---|---|---|
 | R² | {r2_corr} | {r2_naive} |
-| Fitted gamma_syn (true {g_true:.2f}) | {g_corr:.2f} | **{g_naive:.2f}** |
+| gamma_syn (true {g_true:.2f}) | {g_corr_txt} | **{g_naive_txt}** |
+| gamma_ant (true {a_true:.2f}) | {a_corr_txt} | **{a_naive_txt}** |
+
+Intervals are 95% Wald, t-distributed on {dof_e3} residual degrees of freedom
+from {n_obs_e3} observations.
 
 Fit quality is indistinguishable, so nothing in a normal diagnostic would
 reveal the problem, yet the naive treatment understates the interaction
-strength by **{syn_bias}%**. A study using the standard calculation would
-conclude the peptide-acid interaction is weaker than it is.
+strength by **{syn_bias}**.
+
+{sharper}
 
 Note that only the two interaction parameters are fitted: the MICs cancel out
 of FICI on the isobole and are not identifiable from checkerboard indices.
@@ -286,8 +415,8 @@ Trained only at pH <= {train_max}, evaluated only at pH >= {test_min}:
 
 | Model | Extrapolated RMSE | Degradation |
 |---|---|---|
-| Mechanistic | **{mech_out:.4f}** | **{mech_deg:.2f}x** |
-| Best feature-based ML | {best_ml:.4f} | {min(ml_degs):.1f}x to {max(ml_degs):.1f}x |
+| Mechanistic | **{mech_out_s}** | **{mech_deg_s}x** |
+| Best feature-based ML | {best_ml_s} | {ml_deg_lo}x to {ml_deg_hi}x |
 
 The mechanistic model barely degrades because moving in pH moves its *inputs*,
 not its parameters. The ML models were given the corrected speciation columns
@@ -384,8 +513,8 @@ replicate SD is {rep_sd} log10 units and {rep_over}% of pairs disagree by more
 than one two-fold dilution step. That places a third of the total variance
 beyond any model and the ceiling at {r2_ceiling}.
 
-The progression as splits tighten is itself the result: R² 0.416 under a
-grouping that split the same peptide across folds, 0.1599 honest on the old
+The progression as splits tighten is itself the result: R² 0.42 under a
+grouping that split the same peptide across folds, 0.16 honest on the old
 1322-record corpus, {best_r2} under identity clustering at the present scale.
 Published AMP-activity models commonly report 0.5 to 0.8, usually on random
 splits containing near-duplicates.
@@ -426,7 +555,7 @@ where gamma_acid = 1 - [HA]/MIC_HAu:
 | | |
 |---|---|
 | Worst affected formulation | {shelf_name} |
-| [HA] overestimated by | {shelf_ha}% |
+| [HA] overestimated by | {shelf_ha} |
 | Predicted shelf life, corrected | {shelf_corr} d |
 | Predicted shelf life, naive | {shelf_naive} d |
 | Overestimate | **+{shelf_pct}%** |
@@ -468,7 +597,7 @@ fitted to these data.
 |---|---|
 | Ionic-strength bias quantified | Calculation |
 | Activity correction reproduces measured pKa | **Measurements** |
-| Bias costs days of predicted shelf life | Propagation through a published model |
+| Bias costs days of predicted shelf life | Published growth model |
 | Bias propagates invisibly into parameters | Synthetic ground truth |
 | ML gains little from the correction | Synthetic ground truth |
 | Mechanistic model extrapolates in pH | Synthetic ground truth |
@@ -487,7 +616,7 @@ two-agent, 7 with a recoverable pH -- up from 3 after Naimi 2022 was read in
 full -- against a threshold of 12.
 
 Reaching 12 is not sufficient on its own. Every bracket spans pH 2.45 to 7.00,
-an undissociated fraction from 0.817 to essentially zero, so twelve bracketed
+an undissociated fraction from 0.82 to essentially zero, so twelve bracketed
 rows would clear the guard and still constrain nothing. What is needed is rows
 that STATE a pH.
 
@@ -505,6 +634,8 @@ ionic strength. Measuring one acid against one organism at fixed pH across
 four ionic strengths would test the claim directly, and is cheap.
 
 """
+
+    doc = reflow(doc)
 
     out = args.out or (R / "FINDINGS.md")
     out.parent.mkdir(parents=True, exist_ok=True)

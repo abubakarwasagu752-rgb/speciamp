@@ -31,11 +31,11 @@ Usage
 
 from __future__ import annotations
 
-import traceback
 import argparse
 import json
 import logging
 import sys
+import traceback
 from dataclasses import asdict
 from pathlib import Path
 

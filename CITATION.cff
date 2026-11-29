@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+title: "speciamp: speciation-aware modelling of pH- and ionic-strength-dependent interactions between antimicrobial peptides and food-relevant organic acids"
+type: software
+authors:
+  - family-names: Saadu
+    given-names: Abubakar
+    affiliation: "Department of Microbiology, Faculty of Science, King Mongkut's University of Technology Thonburi, Bangkok 10140, Thailand"
+  - family-names: Jongruja
+    given-names: Nujarin
+    email: nujarin.jon@kmutt.ac.th
+    affiliation: "Department of Microbiology, Faculty of Science, King Mongkut's University of Technology Thonburi, Bangkok 10140, Thailand"
+license: MIT
+repository-code: "https://github.com/abubakarwasagu752-rgb/speciamp"
+abstract: >-
+  Code, curated inputs and derived results for a speciation-aware treatment of
+  antimicrobial peptide interactions with food-relevant organic acids. The
+  predictive-microbiology literature computes undissociated acid from a
+  thermodynamic pKa, which ignores ionic strength; because the conditional pKa
+  lies below the thermodynamic value at every finite ionic strength, that
+  calculation overestimates undissociated acid systematically and in one
+  direction. This work quantifies the bias, validates the activity correction
+  against tabulated experimental pKa values, shows that the bias propagates
+  into fitted interaction parameters without degrading goodness-of-fit, and
+  propagates it through a published cardinal-parameter growth model to a
+  shelf-life estimate.
+keywords:
+  - antimicrobial peptides
+  - food preservation
+  - acid speciation
+  - ionic strength
+  - activity coefficients
+  - conditional pKa
+  - predictive microbiology
+  - shelf life

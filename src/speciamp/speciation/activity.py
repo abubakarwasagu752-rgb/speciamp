@@ -34,6 +34,10 @@ VALID_MODELS = ("davies", "dh_ext", "dh_limit", "none")
 # 0.2 is sometimes preferred for mixed electrolytes.
 DAVIES_B = 0.3
 
+# Ionic strength above which the Davies equation is outside its usual stated
+# range of applicability. Results beyond it are extrapolation, not prediction.
+DAVIES_VALID_MAX_I = 0.5
+
 
 def debye_huckel_A(temperature_K: float = T_REF) -> float:
     """Temperature-dependent Debye-Huckel A parameter for water.
@@ -48,6 +52,55 @@ def debye_huckel_A(temperature_K: float = T_REF) -> float:
     eps = 87.740 - 0.40008 * t_c + 9.398e-4 * t_c**2 - 1.410e-6 * t_c**3
     eps_ref = 78.38  # at 25 degC from the same correlation
     return DH_A_25C * (eps_ref * T_REF / (eps * temperature_K)) ** 1.5
+
+
+def davies_peak_ionic_strength(b: float = DAVIES_B) -> float:
+    """Ionic strength at which the Davies-predicted pKa shift is largest.
+
+    This is a property of the equation that matters when reporting how the
+    speciation bias varies with salt. The Davies term is
+
+        f(I) = sqrt(I) / (1 + sqrt(I)) - b * I
+
+    which is NOT monotonic: the linear -b*I term eventually dominates the
+    square-root term, so f has an interior maximum and the predicted shift
+    DECREASES above it. With u = sqrt(I), df/du = 0 gives
+
+        1 / (1 + u)^2 = 2 b u        ->        2 b u (1 + u)^2 = 1
+
+    solved here by bisection rather than hardcoded, so the value tracks ``b``.
+    At the classical b = 0.3 the peak is near I = 0.394 M.
+
+    Reporting "the bias grows with ionic strength" without this qualification
+    is wrong above the peak, and the peak sits inside the range of salted,
+    acidified foods, so the statement cannot simply be left unqualified.
+
+    Note that the turn is a feature of an empirical extension, not a physical
+    prediction: real activity coefficients do rise again at high I, but
+    through ion pairing and specific interactions that Davies does not model,
+    and the peak lies close to the equation's validity limit
+    (``DAVIES_VALID_MAX_I``). It should be read as a bound on where the model
+    can be trusted, not as a claim that adding salt beyond it reduces the bias.
+    """
+    if b <= 0:
+        raise ValueError("Davies b must be positive for a finite peak")
+
+    def stationarity(u: float) -> float:
+        return 2.0 * b * u * (1.0 + u) ** 2 - 1.0
+
+    lo, hi = 1e-9, 1.0
+    while stationarity(hi) < 0.0:
+        hi *= 2.0
+        if hi > 1e6:  # pragma: no cover - unreachable for positive b
+            raise RuntimeError("no Davies peak found")
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if stationarity(mid) < 0.0:
+            lo = mid
+        else:
+            hi = mid
+    u = 0.5 * (lo + hi)
+    return u * u
 
 
 def log_gamma(

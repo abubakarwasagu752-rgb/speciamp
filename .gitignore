@@ -54,6 +54,19 @@ env/
 .DS_Store
 *.swp
 
+# Figure rasterisations. The SVG and PDF are the authoritative versions and
+# are committed: they are small, they diff, and they are what a reader needs.
+# PNG and TIFF are rasterisations of those same figures at 500 or 1000 dpi,
+# regenerated identically by scripts/make_figures.py, and together they are
+# about 5.5 MB per run. Committing them would add that to history every time
+# a figure changed, to store something a clone can rebuild in a minute. They
+# ARE included in the Zenodo deposit, which is an archive rather than a
+# history, so the published record still carries the submission-ready files.
+figures/*.png
+figures/*.tiff
+figures_submission/*.png
+figures_submission/*.tiff
+
 # Bundles and archives are build artifacts, never committed
 *.bundle
 *.bundle.*.bak

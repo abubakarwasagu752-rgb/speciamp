@@ -357,3 +357,102 @@ def test_bad_salt_protonation_rejected():
 def test_species_names_are_sensible():
     assert get_acid("acetic").species_names() == ("HA", "A-")
     assert get_acid("citric").species_names() == ("H3A", "H2A-", "HA2-", "A3-")
+
+
+# ---------------------------------------------------------------------------
+# The pKa shift depends on charge, not on the acid
+# ---------------------------------------------------------------------------
+
+def test_pka_shift_is_identical_across_acids_at_one_charge():
+    """Under Davies the shift is a property of the dissociation step.
+
+    The activity coefficients enter through charge alone, so every monoprotic
+    step moves by the same amount at a given ionic strength whatever the acid.
+    This is the claim the manuscript makes when it reports one range for all
+    19 acids instead of a per-acid table, so it is worth a guard: if a
+    Setschenow or ion-size term were ever switched on by default, the shift
+    would become acid-specific and this would fail.
+    """
+    from speciamp.speciation.activity import conditional_pka
+    from speciamp.speciation.constants import ACIDS, get_acid
+
+    names = sorted({a.name for a in ACIDS.values()})
+    assert len(names) > 10
+    for ionic in (0.1, 0.25, 0.4):
+        shifts = []
+        for name in names:
+            acid = get_acid(name)
+            shifts.append(conditional_pka(acid.pka[0], 0, ionic) - acid.pka[0])
+        assert max(shifts) - min(shifts) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_pka_shift_grows_with_the_charge_of_the_ionizing_species():
+    """The ordering that the measured-pKa validation independently confirms."""
+    from speciamp.speciation.activity import conditional_pka
+
+    pka = 5.0
+    for ionic in (0.1, 0.25, 0.4):
+        by_step = [abs(conditional_pka(pka, -(step - 1), ionic) - pka)
+                   for step in (1, 2, 3)]
+        assert by_step[0] < by_step[1] < by_step[2]
+
+
+def test_pka_shift_is_downward_at_every_finite_ionic_strength():
+    """The sign that makes the naive calculation overestimate [HA]."""
+    from speciamp.speciation.activity import conditional_pka
+
+    pka = 4.75
+    for ionic in (0.01, 0.1, 0.25, 0.4, 0.6):
+        assert conditional_pka(pka, 0, ionic) < pka
+    assert conditional_pka(pka, 0, 0.0) == pytest.approx(pka)
+
+
+def test_davies_peak_is_an_interior_maximum():
+    """The Davies term is not monotonic, and the peak is where it turns.
+
+    Reporting that the speciation bias grows with ionic strength is only true
+    below this point. The peak sits inside the range of salted, acidified
+    foods, so the qualification cannot be left out.
+    """
+    from speciamp.speciation.activity import (
+        conditional_pka,
+        davies_peak_ionic_strength,
+    )
+
+    peak = davies_peak_ionic_strength()
+    assert 0.3 < peak < 0.5
+
+    def shift(ionic):
+        return abs(conditional_pka(4.756, 0, ionic) - 4.756)
+
+    at_peak = shift(peak)
+    assert shift(peak - 0.1) < at_peak
+    assert shift(peak + 0.1) < at_peak
+    # No grid point can beat it, which is what makes it the maximum.
+    for ionic in (0.01, 0.05, 0.2, 0.6, 1.0, 2.0):
+        assert shift(ionic) <= at_peak + 1e-12
+
+
+def test_davies_peak_tracks_the_empirical_coefficient():
+    """Hardcoding 0.394 would silently lie if b were ever changed."""
+    from speciamp.speciation.activity import (
+        DAVIES_B,
+        davies_peak_ionic_strength,
+    )
+
+    assert davies_peak_ionic_strength(0.2) > davies_peak_ionic_strength(DAVIES_B)
+    with pytest.raises(ValueError):
+        davies_peak_ionic_strength(0.0)
+
+
+def test_davies_validity_limit_is_below_the_grid_maximum():
+    """The guard that makes the extrapolation reporting necessary.
+
+    bias_map scans to I = 0.6 M, past the stated range. If the grid were ever
+    narrowed to stay inside it, the report's extrapolation section would
+    become dead text and should be removed rather than left asserting a
+    caveat about points that no longer exist.
+    """
+    from speciamp.speciation.activity import DAVIES_VALID_MAX_I
+
+    assert pytest.approx(0.5) == DAVIES_VALID_MAX_I

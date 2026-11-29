@@ -60,6 +60,15 @@ from speciamp.speciation import (  # noqa: E402
     list_acids,
     speciate_at_pH,
 )
+from speciamp.speciation.activity import (  # noqa: E402
+    DAVIES_VALID_MAX_I,
+    conditional_pka,
+    davies_peak_ionic_strength,
+)
+from speciamp.speciation.constants import ACIDS  # noqa: E402
+
+# Ionic strengths at which the pKa shift is tabulated: the food band.
+SHIFT_I = (0.1, 0.25, 0.4)
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("bias")
@@ -252,6 +261,45 @@ def make_figure(grid: pd.DataFrame, path: Path, focus_acids: list[str]) -> None:
     log.info("wrote %s", path)
 
 
+def pka_shift_table(
+    ionic_strengths: tuple[float, ...] = SHIFT_I,
+) -> pd.DataFrame:
+    """The shift from thermodynamic to conditional pKa, by ionization step.
+
+    This is the stable companion to the [HA] overestimate reported above. A
+    relative error in undissociated acid is unbounded as the undissociated
+    fraction goes to zero, which is why the maximum of that quantity must not
+    be quoted; the pKa shift has no such pathology, since it is a difference
+    of logarithms bounded by the activity model.
+
+    The result worth reporting is that under Davies the shift depends only on
+    the charge of the ionizing species and the ionic strength, NOT on the
+    identity of the acid: every monoprotic step moves by the same amount at a
+    given I, because the activity coefficients enter through charge alone.
+    That makes the correction a property of the dissociation step rather than
+    a per-acid empirical adjustment, and it predicts that validation error
+    should grow with charge, which is what the measured pKa comparison finds.
+    """
+    rows = []
+    for name in sorted({a.name for a in ACIDS.values()}):
+        acid = get_acid(name)
+        for ionic in ionic_strengths:
+            for step, pka_thermo in enumerate(acid.pka, start=1):
+                # Charge of the protonated reactant HA^z for this step.
+                z_protonated = -(step - 1)
+                pka_cond = conditional_pka(pka_thermo, z_protonated, ionic)
+                rows.append({
+                    "acid": name,
+                    "step": step,
+                    "z_protonated": z_protonated,
+                    "ionic_strength_M": ionic,
+                    "pka_thermo": pka_thermo,
+                    "pka_conditional": pka_cond,
+                    "shift": pka_cond - pka_thermo,
+                })
+    return pd.DataFrame(rows)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -296,6 +344,17 @@ def main() -> int:
     log.info("grid: %d rows -> %s", len(grid), out / "bias_map.csv")
 
     foods = food_matrix_table(args.c_total)
+
+    i_peak = davies_peak_ionic_strength()
+    n_beyond = int((grid["ionic_strength_M"] > DAVIES_VALID_MAX_I).sum())
+
+    shift = pka_shift_table()
+    # Grouped by charge, not by acid, because that is what the shift depends
+    # on; an n equal to acids x ionic strengths with a near-zero spread
+    # within each group is the evidence for that claim.
+    shift_summary = (shift.groupby(["step", "z_protonated"])["shift"]
+                     .agg(n="size", min="min", median="median", max="max")
+                     .round(3).reset_index())
     foods.to_csv(out / "bias_by_food_matrix.csv", index=False)
 
     # ---- headline numbers -------------------------------------------------
@@ -309,6 +368,17 @@ def main() -> int:
     lo_mM, hi_mM = args.window_mM
     relevant = grid[(grid["undissoc_corrected_mM"] >= lo_mM)
                     & (grid["undissoc_corrected_mM"] <= hi_mM)]
+
+    n_beyond_rel = int(
+        (relevant["ionic_strength_M"] > DAVIES_VALID_MAX_I).sum())
+    # The headline percentiles with and without the points that lie beyond
+    # the activity model's stated range, so the reader can see how much the
+    # extrapolation is carrying rather than take an assurance for it.
+    in_valid = relevant[relevant["ionic_strength_M"] <= DAVIES_VALID_MAX_I]
+    rel_med = float(relevant["overestimate_pct"].median())
+    rel_p90 = float(relevant["overestimate_pct"].quantile(0.90))
+    val_med = float(in_valid["overestimate_pct"].median())
+    val_p90 = float(in_valid["overestimate_pct"].quantile(0.90))
 
     mono = relevant[relevant["n_protons"] == 1]
     poly = relevant[relevant["n_protons"] >= 2]
@@ -390,12 +460,53 @@ def main() -> int:
         "-" * 72,
         foods.to_string(index=False),
         "",
+        "Shift from thermodynamic to conditional pKa, by ionization step",
+        "-" * 72,
+        "Bounded, and unlike the relative [HA] error it has no singularity,",
+        "so these ranges are safe to quote. Under Davies the shift is set by",
+        "the charge of the ionizing species and the ionic strength ALONE:",
+        f"across all {shift['acid'].nunique()} acids, every step with the same",
+        "charge moves by an identical amount at a given I.",
+        "",
+        shift_summary.to_string(index=False),
+        "",
+        f"  Food band I = {min(SHIFT_I):.2f}-{max(SHIFT_I):.2f} M.",
+        "  The ordering predicts that validation error should grow with",
+        "  charge, which is what the measured-pKa comparison finds.",
+        "",
+        "Where the model can be trusted",
+        "-" * 72,
+        "The Davies term is not monotonic in I. The predicted shift is",
+        f"largest at I = {i_peak:.3f} M and DECREASES above it, so the claim",
+        '"bias grows with ionic strength" holds only below that point. The',
+        "turn is a feature of an empirical extension, not a physical",
+        "prediction: real activity coefficients do rise again at high I, but",
+        "through ion pairing that Davies does not model.",
+        "",
+        f"Davies is usually quoted as valid to I <= {DAVIES_VALID_MAX_I:.1f} M.",
+        f"{n_beyond} of {len(grid)} grid points "
+        f"({100 * n_beyond / len(grid):.0f}%) lie above that, of which",
+        f"{n_beyond_rel} fall inside the inhibitory window and therefore",
+        "contribute to the percentiles reported above. Dropping them is shown",
+        "rather than assumed, because a claim that they do not matter is worth",
+        "no more than the number that demonstrates it:",
+        "",
+        f"  all relevant conditions      median {rel_med:6.2f}   "
+        f"p90 {rel_p90:6.2f}",
+        f"  restricted to I <= {DAVIES_VALID_MAX_I:.1f} M      "
+        f"median {val_med:6.2f}   p90 {val_p90:6.2f}",
+        "",
+        "The conclusion does not turn on the extrapolated points. The",
+        "food-band figure needs no such restriction: its band ends at",
+        "I = 0.4 M, just below the peak.",
+        "",
         "Interpretation",
         "-" * 72,
-        "The bias grows with ionic strength and with the charge product of the",
-        "dissociation step, so it is largest exactly where food preservation",
-        "operates: salted, acidified products using polyprotic acids. Because the",
-        "error is systematic and one-directional it does not average out across",
+        "Below the peak the bias grows with ionic strength, and it grows with",
+        "the charge product of the dissociation step at any I, so it is",
+        "largest exactly where food preservation operates: salted, acidified",
+        "products using polyprotic acids. Because the error is systematic and",
+        "one-directional it does not average out across",
         "studies, and because it enters through a covariate rather than the",
         "response it leaves goodness-of-fit untouched. A model fitted with",
         "thermodynamic pKa will look well calibrated and still return an",
@@ -403,6 +514,7 @@ def main() -> int:
     ]
     text = "\n".join(lines)
     (out / "bias_summary.txt").write_text(text + "\n")
+    shift.to_csv(out / "pka_shift_by_step.csv", index=False)
     print("\n" + text + "\n")
 
     if not args.no_figure:

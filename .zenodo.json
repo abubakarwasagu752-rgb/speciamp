@@ -1,0 +1,33 @@
+{
+  "title": "speciamp: speciation-aware modelling of pH- and ionic-strength-dependent interactions between antimicrobial peptides and food-relevant organic acids",
+  "upload_type": "software",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "Saadu, Abubakar",
+      "affiliation": "Department of Microbiology, Faculty of Science, King Mongkut's University of Technology Thonburi, Bangkok 10140, Thailand"
+    },
+    {
+      "name": "Jongruja, Nujarin",
+      "affiliation": "Department of Microbiology, Faculty of Science, King Mongkut's University of Technology Thonburi, Bangkok 10140, Thailand"
+    }
+  ],
+  "description": "<p>Code, curated inputs and derived results for a speciation-aware treatment of antimicrobial peptide (AMP) interactions with food-relevant organic acids.</p><p>The predictive-microbiology literature computes undissociated acid from a thermodynamic pKa, which ignores ionic strength. Because the conditional pKa lies below the thermodynamic value at every finite ionic strength, that calculation overestimates undissociated acid systematically and in one direction. This repository quantifies the resulting bias, validates the activity correction against tabulated experimental pKa values, shows that the bias propagates into fitted interaction parameters without degrading goodness-of-fit, and propagates it through a published cardinal-parameter growth model to a shelf-life estimate.</p><p><strong>Third-party data.</strong> Activity measurements were obtained from DBAASP (Database of Antimicrobial Activity and Structure of Peptides). DBAASP is gratefully acknowledged as the source of those records. The DBAASP records themselves are NOT redistributed in this deposit. The ingestion code, the coverage audit and a manifest pinning the exact snapshot used (record counts and a rolled-up SHA-256 digest) are included, so the analysis can be reproduced by re-pulling from DBAASP and comparing against the manifest. A mismatch indicates the database has changed since this analysis, which is expected over time.</p><p><strong>What is included.</strong> Values transcribed by hand from reference tables and primary papers (experimental pKa values; curated checkerboard FICI rows), a frozen external-sequence verification snapshot, all derived reports, the manuscript figures and tables, and the full source, scripts and test suite.</p><p><strong>Corresponding author.</strong> Nujarin Jongruja (nujarin.jon@kmutt.ac.th).</p><p>See MANIFEST.json in the archive for per-file SHA-256 digests and the git commit this deposit was built from.</p>",
+  "keywords": [
+    "antimicrobial peptides",
+    "food preservation",
+    "organic acids",
+    "acid speciation",
+    "ionic strength",
+    "activity coefficients",
+    "Davies equation",
+    "conditional pKa",
+    "predictive microbiology",
+    "shelf life",
+    "fractional inhibitory concentration index",
+    "DBAASP"
+  ],
+  "access_right": "open",
+  "language": "eng",
+  "notes": "Funding: Petchra Pra Jam Klao International PhD Research Scholarship (contract no. 7/2567) and the Faculty of Science, King Mongkut's University of Technology Thonburi, Thailand. Computation was performed on the GPU cluster of the Department of Computer Engineering (CPE), King Mongkut's University of Technology Thonburi, whose access is gratefully acknowledged. DBAASP (https://dbaasp.org) is acknowledged as the source of the peptide activity records used in this work, as required by its data access policy; DBAASP records are not redistributed here, and the deposit pins the snapshot used by digest instead. See the description and MANIFEST.json."
+}

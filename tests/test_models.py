@@ -959,3 +959,114 @@ def test_leakage_report_counts_rows_not_distinct_sequences():
     assert rep["n_test_sequences"] == 10
     assert rep["max_identity"] == 1.0
     assert rep["n_above_threshold"] == 9, "nine ROWS leak, not one sequence"
+
+
+# ---------------------------------------------------------------------------
+# Parameter uncertainty
+# ---------------------------------------------------------------------------
+
+def _synthetic_fit(n=12, noise=0.05, seed=0):
+    """A well-identified synthetic fit, for uncertainty tests."""
+    import pandas as pd
+
+    from speciamp.models.mechanistic import (
+        MechanisticInteractionModel,
+        MechanisticParams,
+    )
+    rng = np.random.default_rng(seed)
+    truth = MechanisticParams(gamma_syn=15.0, gamma_ant=0.5)
+    m = MechanisticInteractionModel(free=("gamma_syn", "gamma_ant"))
+    df = pd.DataFrame({
+        "acid_undissoc_frac": rng.uniform(0.1, 0.9, n),
+        "acid_free_anion_M": rng.uniform(0.01, 0.2, n),
+        "acid_total_M": np.full(n, 0.05),
+        "pep_charge": rng.uniform(2.0, 6.0, n),
+    })
+    y = np.exp(m.predict_log_fici(
+        df.acid_undissoc_frac.values,
+        df.acid_free_anion_M.values / df.acid_total_M.values,
+        df.pep_charge.values, truth) + rng.normal(0, noise, n))
+    return m, df, y, truth
+
+
+def test_confidence_intervals_use_t_not_normal():
+    """At few degrees of freedom the t quantile is materially wider than z.
+
+    A checkerboard fit may have 7 observations and 2 free parameters, where
+    t(0.975, 5) = 2.571 against z = 1.960. Using the normal would make the
+    interval about 24% too narrow, which matters precisely where the data are
+    thinnest.
+    """
+    from scipy import stats
+
+    m, df, y, _ = _synthetic_fit(n=7)
+    res = m.fit(df, y)
+    se = res.standard_errors()
+    ci = res.confidence_intervals(0.95)
+    assert se and ci
+    dof = res.n_obs - res.n_free
+    expected = float(stats.t.ppf(0.975, dof))
+    assert expected > 1.96
+    for name, (lo, hi) in ci.items():
+        half = (hi - lo) / 2.0
+        assert half == pytest.approx(expected * se[name], rel=1e-6)
+
+
+def test_confidence_intervals_cover_the_truth():
+    m, df, y, truth = _synthetic_fit(n=24, noise=0.03, seed=3)
+    res = m.fit(df, y)
+    ci = res.confidence_intervals(0.95)
+    for name in ("gamma_syn", "gamma_ant"):
+        lo, hi = ci[name]
+        assert lo <= getattr(truth, name) <= hi, name
+
+
+def test_confidence_intervals_absent_without_degrees_of_freedom():
+    """Two observations and two free parameters identify nothing."""
+    m, df, y, _ = _synthetic_fit(n=2)
+    res = m.fit(df, y)
+    assert res.confidence_intervals() == {}
+
+
+def test_bootstrap_intervals_cover_the_truth_and_restore_state():
+    m, df, y, truth = _synthetic_fit(n=16, noise=0.04, seed=5)
+    res = m.fit(df, y)
+    before = {k: float(getattr(m.params, k)) for k in m.free}
+
+    boot = m.bootstrap_intervals(df, y, n_boot=200, seed=2)
+    assert boot["n_draws"] > 150
+    for name in ("gamma_syn", "gamma_ant"):
+        lo, hi = boot["intervals"][name]
+        assert lo <= getattr(truth, name) <= hi, name
+
+    # Resampling must not leave the model holding a bootstrap fit.
+    after = {k: float(getattr(m.params, k)) for k in m.free}
+    assert after == before
+    assert m.fit_result is res
+
+
+def test_bootstrap_reports_resamples_that_rest_on_a_bound():
+    """A bound-resting resample does not identify the parameter.
+
+    The fraction is reported because an interval computed from fits that hit a
+    bound looks narrow while meaning nothing, and that is the failure mode
+    most likely to flatter a small checkerboard set.
+    """
+    from speciamp.models.mechanistic import MechanisticInteractionModel
+
+    m, df, y, _ = _synthetic_fit(n=8, noise=0.6, seed=11)
+    boot = m.bootstrap_intervals(df, y, n_boot=120, seed=4)
+    assert "frac_at_bounds" in boot
+    assert 0.0 <= boot["frac_at_bounds"] <= 1.0
+    text = MechanisticInteractionModel.format_bootstrap(boot)
+    assert "Bootstrap" in text
+    if boot["frac_at_bounds"] > 0.05:
+        assert "understates the true uncertainty" in text
+
+
+def test_report_suppresses_intervals_for_bounded_parameters():
+    """An interval around a parameter pinned to a bound is not meaningful."""
+    m, df, y, _ = _synthetic_fit(n=10, noise=0.02, seed=7)
+    res = m.fit(df, y, bounds={"gamma_syn": (15.0, 200.0)})
+    if "gamma_syn" in res.at_bounds:
+        assert "CI not meaningful: at a bound" in res.report()

@@ -70,6 +70,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -218,6 +219,37 @@ class FitResult:
         se = np.sqrt(np.clip(np.diag(self.cov), 0, np.inf))
         return dict(zip(self.free_names, se.tolist(), strict=True))
 
+    def confidence_intervals(
+        self, level: float = 0.95
+    ) -> dict[str, tuple[float, float]]:
+        """Wald intervals from the Gauss-Newton covariance, t-distributed.
+
+        Uses the t quantile on ``n_obs - n_free`` degrees of freedom rather
+        than the normal, which matters here: a checkerboard fit may have seven
+        observations and two free parameters, where t(0.975, 5) = 2.571 against
+        z = 1.960, so a normal interval would be about 24% too narrow.
+
+        These are asymptotic and assume the residuals are roughly normal in log
+        space and the optimum is interior. For a parameter resting on a bound
+        the interval is meaningless; :attr:`at_bounds` says which, and
+        :meth:`report` suppresses those. For small samples prefer
+        :meth:`MechanisticInteractionModel.bootstrap_intervals`, which makes no
+        such assumption.
+        """
+        se = self.standard_errors()
+        if not se:
+            return {}
+        dof = self.n_obs - self.n_free
+        if dof <= 0:
+            return {}
+        from scipy import stats
+        crit = float(stats.t.ppf(0.5 + level / 2.0, dof))
+        out = {}
+        for name, s in se.items():
+            v = float(getattr(self.params, name))
+            out[name] = (v - crit * s, v + crit * s)
+        return out
+
     def report(self) -> str:
         lines = [
             "Mechanistic interaction model",
@@ -233,8 +265,25 @@ class FitResult:
         ]
         se = self.standard_errors()
         if se:
-            lines += ["", "Standard errors:"]
-            lines += [f"  {k:<20} {v:.4f}" for k, v in se.items()]
+            ci = self.confidence_intervals(0.95)
+            dof = self.n_obs - self.n_free
+            lines += ["", f"Parameter uncertainty (95% CI, t on {dof} df):"]
+            for k, v in se.items():
+                if k in self.at_bounds:
+                    lines.append(
+                        f"  {k:<20} SE {v:>9.4f}   CI not meaningful: "
+                        "at a bound")
+                    continue
+                lo_, hi_ = ci.get(k, (float("nan"), float("nan")))
+                lines.append(
+                    f"  {k:<20} SE {v:>9.4f}   [{lo_:>9.4f}, {hi_:>9.4f}]")
+            if dof < 10:
+                lines += [
+                    "",
+                    f"  Only {dof} residual degrees of freedom. These Wald",
+                    "  intervals are asymptotic; prefer bootstrap_intervals()",
+                    "  before quoting them.",
+                ]
         else:
             lines += ["", "Standard errors unavailable (rank-deficient Jacobian):",
                       "  the data do not identify all free parameters."]
@@ -517,6 +566,119 @@ class MechanisticInteractionModel:
             at_bounds=at_bounds,
         )
         return self.fit_result
+
+    def bootstrap_intervals(
+        self,
+        df,
+        y_fici: Sequence[float],
+        n_boot: int = 2000,
+        level: float = 0.95,
+        seed: int = 0,
+        **fit_kw,
+    ) -> dict[str, Any]:
+        """Percentile-bootstrap intervals by resampling observations.
+
+        Preferred over :meth:`FitResult.confidence_intervals` whenever the
+        residual degrees of freedom are few, which is the usual case here: the
+        curated checkerboard set has single-digit rows. Wald intervals assume
+        normal residuals and an interior optimum; a bootstrap assumes neither,
+        and it exposes the two failure modes that matter for this model --
+        resamples that fail to converge, and resamples whose optimum lands on a
+        bound, where the parameter is not identified at all.
+
+        Returns the interval per parameter, the bootstrap median, the counts of
+        failed and bound-resting resamples, and the raw draws. A high
+        bound-resting fraction means the interval understates the real
+        uncertainty however tight it looks, and the report says so.
+        """
+        import numpy as _np
+
+        y = _np.asarray(y_fici, dtype=float)
+        n = len(y)
+        if n != len(df):
+            raise ValueError(f"df has {len(df)} rows but {n} FICI values")
+        if n < 3:
+            raise ValueError("bootstrap needs at least 3 observations")
+
+        start = self.params
+        saved_result = self.fit_result
+        rng = _np.random.default_rng(seed)
+        draws: list[list[float]] = []
+        n_failed = 0
+        n_at_bounds = 0
+        try:
+            for _ in range(n_boot):
+                idx = rng.integers(0, n, size=n)
+                if len(_np.unique(idx)) < len(self.free) + 1:
+                    n_failed += 1          # too few distinct rows to identify
+                    continue
+                self.params = start        # always restart from the same point
+                try:
+                    res = self.fit(df.iloc[idx], y[idx], **fit_kw)
+                except Exception:          # noqa: BLE001
+                    n_failed += 1
+                    continue
+                if not res.success:
+                    n_failed += 1
+                    continue
+                if res.at_bounds:
+                    n_at_bounds += 1
+                draws.append([float(getattr(res.params, k)) for k in self.free])
+        finally:
+            self.params = start
+            self.fit_result = saved_result
+
+        if not draws:
+            return {"intervals": {}, "n_draws": 0, "n_failed": n_failed,
+                    "n_at_bounds": n_at_bounds, "level": level,
+                    "note": "no bootstrap resample converged"}
+
+        arr = _np.asarray(draws, dtype=float)
+        lo_q, hi_q = 100 * (1 - level) / 2, 100 * (1 + level) / 2
+        intervals = {
+            name: (float(_np.percentile(arr[:, i], lo_q)),
+                   float(_np.percentile(arr[:, i], hi_q)))
+            for i, name in enumerate(self.free)
+        }
+        medians = {name: float(_np.median(arr[:, i]))
+                   for i, name in enumerate(self.free)}
+        return {
+            "intervals": intervals,
+            "median": medians,
+            "n_draws": int(arr.shape[0]),
+            "n_requested": int(n_boot),
+            "n_failed": int(n_failed),
+            "n_at_bounds": int(n_at_bounds),
+            "frac_at_bounds": float(n_at_bounds / max(arr.shape[0], 1)),
+            "level": level,
+            "draws": arr,
+        }
+
+    @staticmethod
+    def format_bootstrap(boot: dict[str, Any]) -> str:
+        """Readable summary of :meth:`bootstrap_intervals`."""
+        if not boot.get("intervals"):
+            return (f"Bootstrap failed: {boot.get('note', 'no draws')} "
+                    f"({boot.get('n_failed', 0)} resamples failed).")
+        lines = [
+            f"Bootstrap {boot['level']:.0%} intervals "
+            f"({boot['n_draws']} of {boot['n_requested']} resamples converged)",
+            "=" * 60,
+        ]
+        for name, (lo_, hi_) in boot["intervals"].items():
+            lines.append(f"  {name:<20} median {boot['median'][name]:>9.4f}   "
+                         f"[{lo_:>9.4f}, {hi_:>9.4f}]")
+        if boot["n_failed"]:
+            lines.append(f"  {boot['n_failed']} resample(s) did not converge.")
+        if boot["frac_at_bounds"] > 0.05:
+            lines += [
+                "",
+                f"  WARNING: {boot['frac_at_bounds']:.0%} of resamples ended on",
+                "  a parameter bound, so the parameter is not identified in",
+                "  those fits. The interval understates the true uncertainty",
+                "  however narrow it looks.",
+            ]
+        return "\n".join(lines)
 
     # -- analysis ---------------------------------------------------------
 

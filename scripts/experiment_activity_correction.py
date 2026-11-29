@@ -173,20 +173,40 @@ def experiment_3_mechanistic() -> dict:
         X["pep_charge"].to_numpy(),
     ) + rng.normal(0, 0.08, len(X)))
 
-    res_corr = MechanisticInteractionModel().fit(X, y)
+    model_corr = MechanisticInteractionModel()
+    res_corr = model_corr.fit(X, y)
 
     Xn = X.copy()
     Xn["acid_undissoc_M"] = X["acid_undissoc_M_ideal"]
     Xn["acid_undissoc_frac"] = X["acid_undissoc_frac_ideal"]
-    res_naive = MechanisticInteractionModel().fit(Xn, y)
+    model_naive = MechanisticInteractionModel()
+    res_naive = model_naive.fit(Xn, y)
+
+    # A fitted parameter without an interval is not a result. Reported for
+    # both fits so that the bias can be read against the uncertainty on it:
+    # a shift that sits inside the interval is not evidence of anything.
+    ci_corr = res_corr.confidence_intervals(0.95)
+    ci_naive = res_naive.confidence_intervals(0.95)
+    se_corr = res_corr.standard_errors()
+    se_naive = res_naive.standard_errors()
 
     params = {}
     for k in ("gamma_syn", "gamma_ant"):
         params[k] = {
             "true": getattr(true, k),
             "corrected": getattr(res_corr.params, k),
+            "corrected_se": se_corr.get(k),
+            "corrected_ci95": list(ci_corr[k]) if k in ci_corr else None,
             "naive": getattr(res_naive.params, k),
+            "naive_se": se_naive.get(k),
+            "naive_ci95": list(ci_naive[k]) if k in ci_naive else None,
             "naive_abs_error": abs(getattr(res_naive.params, k) - getattr(true, k)),
+            # Does the naive fit's interval exclude the truth? That is the
+            # sharp form of the claim: not merely biased, but inconsistent
+            # with the value that generated the data.
+            "naive_ci_excludes_truth": (
+                bool(not (ci_naive[k][0] <= getattr(true, k) <= ci_naive[k][1]))
+                if k in ci_naive else None),
         }
 
     # On the isobole the MICs cancel out of FICI, so the quantity that carries
@@ -203,6 +223,8 @@ def experiment_3_mechanistic() -> dict:
 
     return {
         "r2_corrected": res_corr.r2, "r2_naive": res_naive.r2,
+        "n_obs": res_corr.n_obs,
+        "residual_dof": res_corr.n_obs - res_corr.n_free,
         "parameters": params,
         "fitted_parameters": list(MechanisticInteractionModel.DEFAULT_FREE),
         "synergy_strength_pct_bias_naive": syn_bias,
