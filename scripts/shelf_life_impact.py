@@ -62,6 +62,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 import numpy as np  # noqa: E402
 
 from speciamp.speciation import Solution, get_acid, speciate_at_pH  # noqa: E402
+from speciamp.speciation.activity import log_gamma  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("shelflife")
@@ -184,6 +185,26 @@ def undissociated_pair(product: dict) -> tuple[float, float]:
     return corr, naive
 
 
+# Conditions at which the literature MIC_u values were themselves determined.
+# They were obtained from uncorrected speciation, so pairing a corrected
+# [HA] with a published MIC_u mixes two conventions; see Section 3.4.
+CALIBRATION_PH = 5.3
+CALIBRATION_I = 0.15
+
+
+def calibration_factor(pka: float) -> float:
+    """How far the published MIC_u overstates the true one.
+
+    A pH electrode reads activity, so the measured pH already carries
+    gamma_H and it cancels: the effective shift is log10(gamma_A) with unit
+    activity assigned to the neutral species. One activity coefficient, not
+    the two of the conditional pKa.
+    """
+    gamma_a = 10.0 ** log_gamma(1, CALIBRATION_I)
+    ratio = 10.0 ** (CALIBRATION_PH - pka)
+    return (1.0 / (1.0 + ratio)) / (1.0 / (1.0 + ratio / gamma_a))
+
+
 def evaluate(product: dict, T: float, k_log: float,
              p: dict, mic_scale: float = 1.0) -> dict:
     corr, naive = undissociated_pair(product)
@@ -193,6 +214,18 @@ def evaluate(product: dict, T: float, k_log: float,
     mu_naive = mu_max(T, product["pH"], product["aw"], naive, mic_u, p)
     t_corr = time_to_log_increase(mu_corr, k_log)
     t_naive = time_to_log_increase(mu_naive, k_log)
+
+    # Internally consistent comparison: each [HA] against the MIC_u of its
+    # own convention. The uncorrected pipeline is already consistent, since
+    # the published MIC_u is itself uncorrected; the corrected one needs the
+    # parameter corrected too. Inhibition enters through [HA]/MIC_u, so a
+    # factor common to both largely cancels and what survives is the
+    # matrix-transfer term.
+    pka = get_acid(product["acid"]).pka[0]
+    mic_u_true = mic_u / calibration_factor(pka)
+    mu_corr_consistent = mu_max(
+        T, product["pH"], product["aw"], corr, mic_u_true, p)
+    t_corr_consistent = time_to_log_increase(mu_corr_consistent, k_log)
 
     return {
         "product": product["name"],
@@ -209,6 +242,12 @@ def evaluate(product: dict, T: float, k_log: float,
         "days_overestimated": t_naive - t_corr,
         "pct_overestimated": (100.0 * (t_naive - t_corr) / t_corr
                               if np.isfinite(t_corr) and t_corr > 0 else float("nan")),
+        "days_corrected_consistent": t_corr_consistent,
+        "pct_overestimated_consistent": (
+            100.0 * (t_naive - t_corr_consistent) / t_corr_consistent
+            if np.isfinite(t_corr_consistent) and t_corr_consistent > 0
+            else float("nan")),
+        "calibration_factor": calibration_factor(pka),
     }
 
 

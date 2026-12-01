@@ -115,7 +115,7 @@ TITLES = {
     "fig2": "The activity correction reproduces measured $\\mathrm{p}K_"
             "\\mathrm{a}$",
     "fig3": "The speciation bias is invisible to goodness-of-fit",
-    "fig4": "The bias costs days of predicted shelf life",
+    "fig4": "What the bias costs depends on which MIC convention is used",
     "figS1": "pH coverage in DBAASP depends on what is counted",
     "figS2": "Model performance against the measurement ceiling",
     "figS3": "What the correction buys a predictive model",
@@ -159,17 +159,22 @@ CAPTIONS = {
         "fits, which are indistinguishable. No diagnostic available to a "
         "reader of the fit would reveal the difference in panel (a)."),
     "fig4": (
-        "The bias costs days of predicted shelf life. Predicted time to a "
-        "defined log increase under each speciation treatment, for the "
-        "products "
-        "in which growth is predicted within the modelled period. The two "
-        "treatments differ only in the undissociated acid inferred from the "
-        "same measured pH and ionic strength; the growth model is "
-        "unchanged. Products for which no finite comparison exists are "
-        "listed on the panel, including one in which the naive treatment "
-        "predicts no growth at all where the corrected treatment predicts "
-        "eventual growth, a qualitative rather than a quantitative "
-        "disagreement."),
+        "What the bias costs depends on which MIC convention is used. "
+        "Predicted time to a defined log increase under each speciation "
+        "treatment, for the products in which growth is predicted within "
+        "the modelled period. Both panels share the same naive baseline "
+        "(red). (a) The corrected undissociated acid is paired with a "
+        "published MIC of undissociated acid, which was itself obtained "
+        "from uncorrected speciation, so the two sides use different "
+        "conventions. (b) Each undissociated acid is paired with the MIC of "
+        "its own convention. Inhibition enters through the ratio of the "
+        "two, so a factor common to both largely cancels and the "
+        "differences collapse; what remains in (b) is the matrix-transfer "
+        "residual of Section 3.4, not the raw bias. The growth model is "
+        "unchanged throughout. Products for which no finite comparison "
+        "exists are listed on the panel, including a fermented sausage "
+        "predicted stable under every treatment but one, the exception "
+        "being the mixed convention of panel (a)."),
     "figS1": (
         "pH coverage in DBAASP depends on what is counted. Peptides "
         "measured at more than one pH, counted four ways, each admitting "
@@ -456,97 +461,115 @@ def fig3() -> tuple:
 # ---------------------------------------------------------------------------
 
 def fig4(cutoff_days: float = 90.0) -> tuple:
-    """What the bias costs, for the products where it costs anything.
+    """What the bias costs, under each of the two MIC conventions.
 
-    Three of the six modelled products need care. Two predict no growth at
-    all under either treatment, and one predicts none under the naive
-    calculation but growth after 5999 days under the corrected one. Plotting
-    those on an axis of days produces a figure in which a 6000-day value
-    sets the scale and every real result collapses onto the origin, which is
-    what the first version of this figure did.
+    Published MIC_u values were themselves obtained from uncorrected
+    speciation, so pairing a corrected [HA] with a published MIC_u mixes
+    conventions (panel a), while pairing each [HA] with the MIC_u of its own
+    convention does not (panel b). Inhibition enters through [HA]/MIC_u, so
+    a factor common to both largely cancels, and the gap in panel b is the
+    matrix-transfer residual rather than the raw bias. Showing only panel a
+    would present an artefact as the result.
 
-    They are not dropped, because the disagreement is a result in its own
-    right: a treatment that says "never" and one that says "eventually" do
-    not differ by a percentage. They are reported as text beside the panel,
-    and the axis is left to the products the reader can act on.
+    Products with no finite comparison are reported as text beside the
+    panel rather than plotted: a 6000-day value sets the scale and collapses
+    every real result onto the origin, which is what the first version of
+    this figure did. The disagreement is a result in its own right, so they
+    are not dropped.
     """
     d = read_json("shelf_life_impact.json")
     prods = pd.DataFrame(d["products"])
-    for col in ("days_corrected", "days_naive", "pct_overestimated"):
+    cols = ("days_corrected", "days_naive", "days_corrected_consistent",
+            "pct_overestimated", "pct_overestimated_consistent")
+    for col in cols:
         # to_numeric turns the JSON "Infinity" into float inf, and notna()
         # considers inf present, so a finiteness test must be explicit.
-        # Without this every excluded product was labelled "beyond 90 days
-        # under both", including the one where the naive treatment predicts
-        # no growth at all.
         prods[col] = pd.to_numeric(prods[col], errors="coerce").replace(
             [np.inf, -np.inf], np.nan)
 
-    finite = (np.isfinite(prods["days_corrected"])
-              & np.isfinite(prods["days_naive"]))
-    within = finite & (prods[["days_corrected", "days_naive"]]
-                       .max(axis=1) <= cutoff_days)
+    k_log = float((d.get("config") or {}).get("log_increase", 1.0))
+    k_txt = f"{k_log:g}-log"
+
+    panels = [("a", "days_corrected", "pct_overestimated",
+               "mixed: corrected [HA], published MIC"),
+              ("b", "days_corrected_consistent",
+               "pct_overestimated_consistent",
+               "consistent: each [HA] with its own MIC")]
+
+    finite = (np.isfinite(prods["days_naive"])
+              & np.isfinite(prods["days_corrected"])
+              & np.isfinite(prods["days_corrected_consistent"]))
+    within = finite & (prods[[c for _, c, _, _ in panels]
+                             + ["days_naive"]].max(axis=1) <= cutoff_days)
     plotted = prods[within].sort_values("pct_overestimated")
     if plotted.empty:
         raise Missing(f"no product spoiling within {cutoff_days:.0f} days "
                       "in shelf_life_impact.json")
 
-    # Products excluded, and why, in the reader's terms.
     excluded = []
     for _, row in prods[~within].iterrows():
-        dc, dn = row["days_corrected"], row["days_naive"]
-        if pd.isna(dc) and pd.isna(dn):
-            why = "no growth predicted by either treatment"
+        dn, dc, dk = (row["days_naive"], row["days_corrected"],
+                      row["days_corrected_consistent"])
+        if pd.isna(dn) and pd.isna(dc) and pd.isna(dk):
+            why = "no growth predicted under any treatment"
+        elif pd.isna(dn) and pd.isna(dk) and not pd.isna(dc):
+            why = (f"no growth except under the mixed convention, where it "
+                   f"is {sig(dc, 2)} days")
         elif pd.isna(dn):
-            why = (f"no growth under the naive calculation, "
-                   f"{sig(dc, 2)} days under the corrected one")
-        elif pd.isna(dc):
-            why = (f"no growth under the corrected calculation, "
-                   f"{sig(dn, 2)} days under the naive one")
+            why = "no growth under the naive calculation"
         else:
-            why = f"beyond {cutoff_days:.0f} days under both"
+            why = f"beyond {cutoff_days:.0f} days"
         excluded.append((str(row["product"]), why))
 
-    height = 22.0 + 8.0 * len(plotted) + 4.0 * len(excluded)
-    fig = E.figure("onehalf", height_mm=max(52.0, height))
-    ax = fig.subplots()
-    E.no_gridlines(ax)
+    height = 30.0 + 2 * (8.0 * len(plotted)) + 4.0 * len(excluded)
+    fig = E.figure("onehalf", height_mm=max(78.0, height))
+    axes = fig.subplots(2, 1, sharex=True)
 
+    xmax = float(np.nanmax(plotted[["days_naive", "days_corrected",
+                                    "days_corrected_consistent"]].values))
     y = np.arange(len(plotted))
-    for yi, (_, row) in zip(y, plotted.iterrows(), strict=True):
-        ax.plot([row["days_corrected"], row["days_naive"]], [yi, yi],
-                color=E.COLORS["grey"], linewidth=0.8, zorder=1,
-                solid_capstyle="butt")
-    ax.scatter(plotted["days_corrected"], y, s=11, zorder=3,
-               color=E.COLORS["blue"], marker="o", label="activity-corrected")
-    ax.scatter(plotted["days_naive"], y, s=11, zorder=3,
-               color=E.COLORS["red"], marker="s",
-               label="naive Henderson-Hasselbalch")
-    for yi, (_, row) in zip(y, plotted.iterrows(), strict=True):
-        ax.annotate(f"+{pct(row['pct_overestimated'])}",
-                    (max(row["days_naive"], row["days_corrected"]), yi),
+    for ax, (label, day_col, pct_col, blurb) in zip(axes, panels,
+                                                    strict=True):
+        E.no_gridlines(ax)
+        for yi, (_, row) in zip(y, plotted.iterrows(), strict=True):
+            ax.plot([row[day_col], row["days_naive"]], [yi, yi],
+                    color=E.COLORS["grey"], linewidth=0.8, zorder=1,
+                    solid_capstyle="butt")
+        ax.scatter(plotted[day_col], y, s=11, zorder=3,
+                   color=E.COLORS["blue"], marker="o",
+                   label="activity-corrected")
+        ax.scatter(plotted["days_naive"], y, s=11, zorder=3,
+                   color=E.COLORS["red"], marker="s",
+                   label="naive Henderson-Hasselbalch")
+        for yi, (_, row) in zip(y, plotted.iterrows(), strict=True):
+            value = row[pct_col]
+            if np.isfinite(value):
+                ax.annotate(
+                    f"{'+' if value >= 0 else ''}{pct(value)}",
+                    (max(row["days_naive"], row[day_col]), yi),
                     textcoords="offset points", xytext=(4, 0),
                     fontsize=6, va="center")
+        ax.set_yticks(y)
+        ax.set_yticklabels([str(p) for p in plotted["product"]])
+        ax.set_ylim(-0.6, len(plotted) - 0.4)
+        ax.set_xlim(0, xmax * 1.28)
+        E.panel_label(ax, label)
+        ax.text(0.99, 0.04, blurb, transform=ax.transAxes, fontsize=5.5,
+                ha="right", va="bottom", color="0.25")
 
-    ax.set_yticks(y)
-    ax.set_yticklabels([str(p) for p in plotted["product"]])
-    ax.set_ylim(-0.6, len(plotted) - 0.5 + 0.12 + 0.30 * len(excluded))
-    # Read from the run's own config. This said "one-log" while the run
-    # used 2.0, so the axis named a different quantity from the one plotted.
-    k_log = float((d.get("config") or {}).get("log_increase", 1.0))
-    k_txt = f"{k_log:g}-log"
-    ax.set_xlabel(f"Predicted time to a {k_txt} increase (days)")
-    ax.set_xlim(left=0)
-    ax.margins(x=0.20)
-    ax.legend(loc="lower right", fontsize=6)
+    axes[0].legend(loc="lower right", fontsize=6,
+                   bbox_to_anchor=(1.0, 0.16))
+    axes[-1].set_xlabel(f"Predicted time to a {k_txt} increase (days)")
 
     if excluded:
         lines = ["Not shown (no finite comparison):"]
         lines += [f"  {name} \u2014 {why}" for name, why in excluded]
-        ax.text(0.0, 1.0, "\n".join(lines), transform=ax.transAxes,
-                fontsize=5.5, va="top", ha="left", color="0.25")
+        axes[0].text(0.0, 1.02, "\n".join(lines),
+                     transform=axes[0].transAxes, fontsize=5.5, va="bottom",
+                     ha="left", color="0.25")
 
     note = (f"{len(plotted)} of {len(prods)} products reach a {k_txt} "
-            f"increase within {cutoff_days:.0f} days; "
+            f"increase within {cutoff_days:.0f} days under every treatment; "
             f"{len(excluded)} reported as text")
     return fig, "line", note
 
