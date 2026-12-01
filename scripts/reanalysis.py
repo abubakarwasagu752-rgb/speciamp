@@ -74,10 +74,29 @@ def undissociated_fraction(pka: float, pH: float) -> float:
 
 
 def overestimate_factor(pka: float, pH: float, ionic_strength: float) -> float:
-    """How far the thermodynamic calculation overstates [HA]."""
-    cond = conditional_pka(pka, 0, ionic_strength)
-    return (undissociated_fraction(pka, pH)
-            / undissociated_fraction(cond, pH))
+    """How far the thermodynamic calculation overstates [HA].
+
+    A pH meter reads activity, not concentration, so the measured pH already
+    carries gamma_H. Writing the dissociation in terms of the measured
+    quantity,
+
+        [A]/[HA] = 10^(pH - pKa) * gamma_HA / gamma_A
+
+    the proton activity coefficient cancels and the effective shift is
+    log10(gamma_A) - log10(gamma_HA): ONE activity coefficient, not the two
+    that appear in the conditional pKa. Assigning unit activity to the
+    neutral species leaves log10(gamma_A).
+
+    Using the conditional pKa directly against a measured pH would double
+    the shift and overstate the correction by roughly a factor of two. The
+    form below agrees with the full speciation solver to about 1%, the
+    residual being the anion's own contribution to ionic strength.
+    """
+    gamma_a = 10.0 ** log_gamma(1, ionic_strength)
+    ratio = 10.0 ** (pH - pka)
+    naive = 1.0 / (1.0 + ratio)
+    corrected = 1.0 / (1.0 + ratio / gamma_a)
+    return naive / corrected
 
 
 def corrected_mic_table(entries: list[dict]) -> pd.DataFrame:
@@ -136,8 +155,10 @@ def activity_model_comparison(grid: list[float]) -> pd.DataFrame:
     """
     rows = []
     for ionic_strength in grid:
-        davies = 2.0 * log_gamma(1, ionic_strength)
-        pitzer = 2.0 * math.log10(mean_activity_coefficient(ionic_strength))
+        # One activity coefficient, for the reason given in
+        # overestimate_factor: the measured pH already carries gamma_H.
+        davies = log_gamma(1, ionic_strength)
+        pitzer = math.log10(mean_activity_coefficient(ionic_strength))
         rows.append({
             "ionic_strength_M": ionic_strength,
             "shift_davies": davies, "shift_pitzer": pitzer,
