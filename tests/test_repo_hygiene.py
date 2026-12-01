@@ -79,22 +79,39 @@ def test_no_tracked_file_is_unreasonably_large():
         + ", ".join(f"{r} ({n / 1e6:.1f} MB)" for r, n in too_big))
 
 
-@pytest.mark.parametrize("suffix", [
-    ".pdf", ".pptx", ".docx", ".exe", ".msi", ".dmg", ".iso", ".bin",
-    ".zip", ".rar", ".7z", ".tgz",
-])
-def test_no_documents_or_binaries_are_tracked(suffix):
-    """The categories that caused the incident, named individually.
+#: Directories holding the project's own generated output. A document
+#: format is allowed here and nowhere else.
+OWN_OUTPUT = ("figures/", "figures_submission/", "paper/", "tables/")
 
-    Publisher PDFs are licensed to a reader and not for redistribution;
-    installers may be licensed to nobody at all. Neither belongs in a public
-    repository, and a figure exported as PDF lives under figures/, which is
-    exempt because those are the project's own output.
+
+@pytest.mark.parametrize("suffix", [".pdf", ".pptx", ".docx"])
+def test_documents_are_tracked_only_as_project_output(suffix):
+    """Third-party documents were the incident; our own exports are not.
+
+    Publisher PDFs are licensed to a reader and not for redistribution, so
+    none may be tracked. A figure exported as PDF, or the manuscript's
+    tables built as .docx by scripts/make_tables_docx.py, are the project's
+    own output and live in the directories named above. The exemption is by
+    directory rather than by filename so that a stray download cannot pass
+    by being given a plausible name.
     """
     offenders = [f for f in tracked_files()
                  if f.lower().endswith(suffix)
-                 and not f.startswith(("figures/", "figures_submission/",
-                                       "paper/"))]
+                 and not f.startswith(OWN_OUTPUT)]
+    assert not offenders, f"tracked {suffix} files: {offenders}"
+
+
+@pytest.mark.parametrize("suffix", [
+    ".exe", ".msi", ".dmg", ".iso", ".bin", ".zip", ".rar", ".7z", ".tgz",
+])
+def test_executables_and_archives_are_never_tracked(suffix):
+    """No directory is exempt.
+
+    The incident included a pirated installer. An executable or archive is
+    not project output wherever it sits, so unlike the document formats
+    above this check has no exemption at all.
+    """
+    offenders = [f for f in tracked_files() if f.lower().endswith(suffix)]
     assert not offenders, f"tracked {suffix} files: {offenders}"
 
 
