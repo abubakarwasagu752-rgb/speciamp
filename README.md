@@ -1,5 +1,7 @@
 # speciamp
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24704377.svg)](https://doi.org/10.5281/zenodo.24704377)
+
 **Speciation-aware prediction of pH-dependent interactions between antimicrobial peptides and food-relevant organic acids and their salts.**
 
 A physics-informed modelling framework that couples a thermodynamic speciation
