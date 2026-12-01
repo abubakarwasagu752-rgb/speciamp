@@ -82,6 +82,17 @@ def to_markdown(df: pd.DataFrame, title: str, caption: str) -> str:
 # Main text
 # ---------------------------------------------------------------------------
 
+_SUPER = {1: "\u207b", 2: "\u00b2\u207b", 3: "\u00b3\u207b"}
+
+
+def _species(z) -> str:
+    """HA, HA\u207b, HA\u00b2\u207b for the protonated species of charge z."""
+    z = int(z)
+    if z == 0:
+        return "HA"
+    return "HA" + _SUPER.get(abs(z), f"{abs(z)}-")
+
+
 def table1() -> tuple:
     """Acids, with the conditional pKa at food-relevant ionic strengths."""
     shift = read_csv("pka_shift_by_step.csv")
@@ -92,9 +103,10 @@ def table1() -> tuple:
     out = pd.DataFrame({
         "Acid": wide["acid"],
         "Step": wide["step"].astype(int),
-        "Protonated species": ["HA" if z == 0 else
-                               ("HA-" if z == -1 else f"HA{abs(int(z))}-")
-                               for z in wide["z_protonated"]],
+        # Charge notation, not an exponent: a charge of -2 is written with
+        # the magnitude before the sign. Unicode superscripts render in Word
+        # and in the CSV without needing rich-text markup.
+        "Protonated species": [_species(z) for z in wide["z_protonated"]],
         "pKa (I = 0)": [sig(v, 4) for v in wide["pka_thermo"]],
     })
     for col in sorted(c for c in wide.columns
@@ -162,7 +174,7 @@ def table3() -> tuple:
     cfg = d.get("config") or {}
     caption = (
         f"Predicted time to a {cfg.get('log_increase')}-log increase at "
-        f"{cfg.get('temp_c')} degC, under the activity-corrected and naive "
+        f"{cfg.get('temp_c')} \u00b0C, under the activity-corrected and naive "
         "speciation treatments. The two treatments differ in the "
         "undissociated acid they infer from the same measured pH and ionic "
         "strength, and that difference propagates through an unchanged "

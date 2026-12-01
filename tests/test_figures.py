@@ -220,3 +220,25 @@ def test_titles_can_be_turned_off_for_submission(figs):
     source = (REPO_ROOT / "scripts" / "make_figures.py").read_text()
     assert '"--no-titles"' in source
     assert 'dest="titles"' in source
+
+
+def test_shelf_life_axis_names_the_log_increase_actually_used(figs):
+    """The axis read "one-log" while the run used a 2-log increase.
+
+    A hardcoded word in an axis label is a claim about the data that nothing
+    checks. It now comes from the run's own config.
+    """
+    source = (REPO_ROOT / "scripts" / "make_figures.py").read_text()
+    assert '"Predicted time to a one-log increase (days)"' not in source
+    assert 'log_increase' in source
+
+
+def test_captions_cover_figures_already_on_disk(figs, tmp_path):
+    """Regenerating one figure must not delete the other captions.
+
+    A run with --only once rewrote captions.md with a single entry,
+    discarding the six it had written minutes earlier.
+    """
+    source = (REPO_ROOT / "scripts" / "make_figures.py").read_text()
+    assert "on_disk" in source
+    assert "just_made | on_disk" in source

@@ -1,4 +1,4 @@
-**Table 3.** Predicted time to a 2.0-log increase at 7.0 degC, under the activity-corrected and naive speciation treatments. The two treatments differ in the undissociated acid they infer from the same measured pH and ionic strength, and that difference propagates through an unchanged growth model. Where no growth is predicted the entry is given as such rather than as a number, since the two treatments then differ qualitatively and not by a percentage.
+**Table 3.** Predicted time to a 2.0-log increase at 7.0 °C, under the activity-corrected and naive speciation treatments. The two treatments differ in the undissociated acid they infer from the same measured pH and ionic strength, and that difference propagates through an unchanged growth model. Where no growth is predicted the entry is given as such rather than as a number, since the two treatments then differ qualitatively and not by a percentage.
 
 | Product | Acid | pH | I (mol/L) | [HA] corrected (mM) | [HA] naive (mM) | [HA] overestimated | Days, corrected | Days, naive |
 |---|---|---|---|---|---|---|---|---|

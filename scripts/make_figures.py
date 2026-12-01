@@ -160,7 +160,8 @@ CAPTIONS = {
         "reader of the fit would reveal the difference in panel (a)."),
     "fig4": (
         "The bias costs days of predicted shelf life. Predicted time to a "
-        "one-log increase under each speciation treatment, for the products "
+        "defined log increase under each speciation treatment, for the "
+        "products "
         "in which growth is predicted within the modelled period. The two "
         "treatments differ only in the undissociated acid inferred from the "
         "same measured pH and ionic strength; the growth model is "
@@ -529,7 +530,11 @@ def fig4(cutoff_days: float = 90.0) -> tuple:
     ax.set_yticks(y)
     ax.set_yticklabels([str(p) for p in plotted["product"]])
     ax.set_ylim(-0.6, len(plotted) - 0.5 + 0.12 + 0.30 * len(excluded))
-    ax.set_xlabel("Predicted time to a one-log increase (days)")
+    # Read from the run's own config. This said "one-log" while the run
+    # used 2.0, so the axis named a different quantity from the one plotted.
+    k_log = float((d.get("config") or {}).get("log_increase", 1.0))
+    k_txt = f"{k_log:g}-log"
+    ax.set_xlabel(f"Predicted time to a {k_txt} increase (days)")
     ax.set_xlim(left=0)
     ax.margins(x=0.20)
     ax.legend(loc="lower right", fontsize=6)
@@ -540,8 +545,9 @@ def fig4(cutoff_days: float = 90.0) -> tuple:
         ax.text(0.0, 1.0, "\n".join(lines), transform=ax.transAxes,
                 fontsize=5.5, va="top", ha="left", color="0.25")
 
-    note = (f"{len(plotted)} of {len(prods)} products spoil within "
-            f"{cutoff_days:.0f} days; {len(excluded)} reported as text")
+    note = (f"{len(plotted)} of {len(prods)} products reach a {k_txt} "
+            f"increase within {cutoff_days:.0f} days; "
+            f"{len(excluded)} reported as text")
     return fig, "line", note
 
 
@@ -730,9 +736,17 @@ def main() -> int:
         del size_mm
 
     # Captions are written whether or not titles are drawn, because the
-    # manuscript needs them either way and they must match the figures that
-    # were actually produced rather than the full list.
-    produced = [n for n in wanted if n not in {s for s, _ in skipped}]
+    # manuscript needs them either way.
+    #
+    # Scope is every figure whose files are PRESENT in the output directory,
+    # not merely those produced by this run. A run with --only used to
+    # rewrite captions.md with just that figure, silently discarding the
+    # captions for the other six: regenerating one figure must not destroy
+    # the document describing the rest.
+    just_made = {n for n in wanted if n not in {s for s, _ in skipped}}
+    on_disk = {n for n in FIGURES
+               if any((outdir / f"{n}.{f}").exists() for f in args.formats)}
+    produced = [n for n in FIGURES if n in (just_made | on_disk)]
     if produced:
         lines = ["# Figure captions", ""]
         for n in produced:
