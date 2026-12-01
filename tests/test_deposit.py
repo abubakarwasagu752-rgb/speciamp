@@ -88,7 +88,7 @@ def test_zenodo_metadata_is_valid_and_acknowledges_dbaasp():
     """The acknowledgement is a condition of the data access policy."""
     meta = json.loads((REPO_ROOT / ".zenodo.json").read_text())
     assert meta["upload_type"] == "software"
-    assert meta["license"] == "MIT"
+    assert meta["license"] == "mit"  # Zenodo requires lowercase SPDX
     assert meta["creators"]
     assert "DBAASP" in meta["notes"]
     assert "DBAASP" in meta["description"]
